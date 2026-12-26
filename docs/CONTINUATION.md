@@ -4,10 +4,10 @@
 
 Branch `milestone-1-stabilize`, based on upstream `eb2b0d7`.
 
-**Status:** type-checked for ARM64 and x64 Windows; portable tests pass on Linux.
-The new Windows tests and an ARM64 build of this branch have not been run yet.
+**Status:** tests pass on the ARM64 PC and in CI on ARM64, x64 and Linux. The
+Explorer menu, administrator prompt and installer have not been tried.
 
-**Fixed in code** (numbers from [AUDIT.md](AUDIT.md)): D1, D3 to D14, D16, D17.
+**Fixed** (numbers from [AUDIT.md](AUDIT.md)): D1, D3 to D14, D16, D17.
 **Open:** D2 (silent install registers no menu) and D15 (unused translations),
 both planned for milestone 7.
 
@@ -29,9 +29,13 @@ both planned for milestone 7.
 - A folder `v1.2` that collides becomes `v1.2 (1)`. It became `v1 (1).2`.
 - If every picked source has been deleted, the pick is cleared.
 
-**Tests:** results are recorded in
-[ARM64_COMPATIBILITY.md](ARM64_COMPATIBILITY.md). The Windows tests create real
-links. Symbolic link tests report `SKIPPED` without Developer Mode or
+**Which fixes a test exercises:** D3 to D5, D7, D9 and the detection part of D6
+are tested directly. D1 is tested on the buffer it builds. D10, D11, D12, D16,
+D17, the clearing of deleted picks and the disabled multi-folder Drop (D8) are
+checked by reading and compiling only. D13 is tested on the message, not across
+two volumes. D14 is shown by the Linux job.
+
+**Tests:** symbolic link tests print `SKIPPED` without Developer Mode or
 administrator rights, and fail instead when `LSENEXT_REQUIRE_SYMLINKS=1`.
 
 **Known limits:** a relative link is computed from the path as shown, so it can

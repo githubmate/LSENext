@@ -7,7 +7,7 @@ tests, and updates [FEATURE_MATRIX.md](FEATURE_MATRIX.md).
 | --- | --- | --- | --- |
 | 1 | Stabilise | D1, D3 to D14, D16, D17; architecture check script; native ARM64 CI job | real-filesystem tests pass on ARM64 Windows |
 | 2 | Link operations | file identity, hard link enumeration, reparse reader, inspect, copy and validate links and junctions | links are read back and compared, not only created |
-| 3 | Clones | operation engine with progress, cancellation and report; worker commands; Hardlink Clone; Symbolic Link Clone | cycle, cancellation and cross-volume tests pass |
+| 3 | Clones | after approval of the background worker: folder walk with progress, cancellation and report; helper commands; Hardlink Clone; Symbolic Link Clone | cycle, cancellation and cross-volume tests pass |
 | 4 | Smart Copy and Smart Move | identity map, inner link retargeting, crop/unroll/splice policy, validated move | hard link groups in the copy match the source |
 | 5 | Mountpoints and replacement | volume APIs, replace with backup and rollback | an interrupted replacement leaves the original usable |
 | 6 | Explorer | grouped submenus, new commands, overlay DLL | menu checked by hand on ARM64 Explorer |

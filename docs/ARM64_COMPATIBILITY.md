@@ -23,6 +23,11 @@ ARM64 `link.exe`. Standard user, Developer Mode off, one NTFS volume.
 | 2026-12-26 | upstream `eb2b0d7` | `cargo test --workspace` | 21 passed, 0 failed |
 | 2026-12-26 | upstream `eb2b0d7` | release build for `aarch64-pc-windows-msvc` | succeeded |
 | 2026-12-26 | upstream `eb2b0d7` | PE machine of the DLL and three executables | all `0xAA64` |
+| 2026-12-26 | fork `7c9a4b2` | `cargo test --workspace` | 30 passed, 0 failed, 1 skipped (symbolic links; cargo counts it as passed) |
+| 2026-12-26 | fork `7c9a4b2` | release build and `verify-arm64.ps1` | 4 files, all `0xAA64`; the same files are rejected as x64 |
+
+GitHub's `windows-11-arm` machine, fork `7c9a4b2`, same day: 31 passed, 0 failed,
+0 skipped, so it includes symbolic links. That is a virtual machine, not this PC.
 
 **Not yet tested on ARM64 hardware:** COM registration, loading the DLL in
 Explorer's surrogate, the context menu itself, the installer, elevated retry,

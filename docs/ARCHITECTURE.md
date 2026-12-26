@@ -29,22 +29,47 @@ lsenext-helper.exe -- lsenext-core
 4. A reparse point is never followed unless the caller asked for that.
 5. Nothing is deleted before its replacement has been validated.
 
-## Planned additions
+## Proposed additions
 
-| Part | Where | Why there |
-| --- | --- | --- |
-| File identity, reparse reading, mountpoints | modules in `lsenext-core` | shared by every operation |
-| Clone, Smart Copy, Smart Move engine | module in `lsenext-core` | testable without Explorer |
-| Worker process | new commands in `lsenext-helper` | the helper already exists beside the DLL and is already packaged, so no new executable is needed |
-| Settings application | new crate `lsenext-settings` (egui) | keeps GUI dependencies out of the shell DLL |
-| Overlay icons | new crate, separate DLL | see below |
+Nothing in the "needs approval" rows is built before the owner approves it.
 
-The shell passes a job to the worker as a file under `%LOCALAPPDATA%\LSENext\jobs`
-and starts the helper. The worker writes progress and its final report beside
-it. If the worker crashes, the job file without a final report is the evidence,
-and Explorer is unaffected because it was never waiting.
+| Part | Where it goes | New dependency | Approval |
+| --- | --- | --- | --- |
+| File identity, reading links, inspect, copy, replace, mountpoints | extends `reparse.rs`, `links.rs` and `operations.rs`; one new file for file identity | none | not needed, no structural change |
+| Clone, Smart Copy, Smart Move | one new module in `lsenext-core` that walks a folder tree | none | not needed once the worker is approved |
+| **Background worker** | the existing `lsenext-helper.exe`, with new commands | none | **needed** |
+| Overlay icons | separate small DLL | none | needed, milestone 6 |
+| Settings application | new crate | egui, a large dependency tree | needed, milestone 7 |
 
-**Overlay icons need their own DLL.** `IShellIconOverlayIdentifier` handlers are
-registered machine-wide and loaded into Explorer's own process, and into other
-programs that show file dialogs. They cannot use the surrogate that isolates the
-context menu. A separate, very small DLL keeps the crash risk away from the menu.
+### Background worker
+
+Problem: menu commands run inside the menu's host process. A recursive copy
+there would block it for minutes, with no progress and no way to cancel.
+
+Proposal: the menu starts `lsenext-helper.exe` with a command and returns at
+once. The helper reads the picked sources from the existing `state.json`, does
+the work through `lsenext-core`, and shows the standard Windows progress dialog
+(`IProgressDialog`), which already has a Cancel button. At the end it writes a
+report file and shows a summary.
+
+- No new process, service, job queue or message protocol. The helper is already
+  installed beside the DLL and already creates links when elevated.
+- The `windows` crate is already in the workspace for the shell DLL.
+- `lsenext-core` only calls a progress callback that can answer "stop". It has
+  no user interface and can be tested without Explorer.
+- If the helper crashes, Explorer and the menu are unaffected. Originals are
+  safe because nothing is deleted before its copy has been checked.
+
+This replaces an earlier idea with job files and separate progress files, which
+was more complicated than needed.
+
+### Overlay icons
+
+`IShellIconOverlayIdentifier` handlers are registered machine-wide and loaded
+into Explorer itself and into other programs that show file dialogs. They cannot
+use the surrogate process that isolates the menu, so they need their own DLL.
+
+### Settings application
+
+egui was the recommended toolkit, but it would be the largest dependency in the
+project. A decision between egui and a plain Windows dialog is due at milestone 7.
