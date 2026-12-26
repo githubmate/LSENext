@@ -57,13 +57,13 @@ pub fn source_is_dir(path: &Path) -> std::io::Result<bool> {
 }
 
 #[cfg(windows)]
-fn link_is_dir(link: &fs::Metadata) -> bool {
+pub(crate) fn link_is_dir(link: &fs::Metadata) -> bool {
     use std::os::windows::fs::FileTypeExt;
     link.file_type().is_symlink_dir()
 }
 
 #[cfg(not(windows))]
-fn link_is_dir(_link: &fs::Metadata) -> bool {
+pub(crate) fn link_is_dir(_link: &fs::Metadata) -> bool {
     false
 }
 

@@ -116,11 +116,38 @@ pub enum LinkError {
     },
     #[error("cannot create relative link across different drives: from {0} to {1}")]
     RelativePathFailed(PathBuf, PathBuf),
+    #[error("this is not a link: {0}")]
+    NotALink(PathBuf),
+    #[error("volume mountpoints cannot be copied or replaced yet: {0}")]
+    MountPointUnsupported(PathBuf),
+    #[error("cannot read {path}: {error}")]
+    ReadFailed {
+        path: PathBuf,
+        #[source]
+        error: std::io::Error,
+    },
+    #[error("the link already leads to the picked source: {0}")]
+    AlreadyLinked(PathBuf),
+    #[error("a link to a file can only be replaced with a file, and a link to a folder with a folder: {0}")]
+    ReplacementKindMismatch(PathBuf),
+    #[error("the link was not changed: {path}: {error}")]
+    ReplaceFailed {
+        path: PathBuf,
+        #[source]
+        error: std::io::Error,
+    },
+    #[error("replacing {link} failed and the original could not be put back; it is still at {backup}")]
+    RollbackFailed { link: PathBuf, backup: PathBuf },
+    #[error("the link was replaced, but the old link could not be removed: {0}")]
+    OldLinkLeft(PathBuf),
 }
 
 pub fn is_elevation_required(error: &LinkError) -> bool {
     match error {
-        LinkError::CreateFailed { error, .. } | LinkError::TargetInaccessible { error, .. } => {
+        LinkError::CreateFailed { error, .. }
+        | LinkError::TargetInaccessible { error, .. }
+        | LinkError::ReadFailed { error, .. }
+        | LinkError::ReplaceFailed { error, .. } => {
             matches!(error.raw_os_error(), Some(5) | Some(1314))
         }
         _ => false,
@@ -176,10 +203,17 @@ pub fn execute_batch(
     if !kind.supports_sources(sources) {
         return Err(BatchLinkError::UnsupportedSources);
     }
+    run_batch(sources, |source| create_link(kind, source, target_dir))
+}
+
+pub(crate) fn run_batch(
+    sources: &[PickedSource],
+    link: impl Fn(&PickedSource) -> Result<PathBuf, LinkError>,
+) -> Result<Vec<PathBuf>, BatchLinkError> {
     let mut created = Vec::with_capacity(sources.len());
     let mut failures = Vec::new();
     for source in sources {
-        match create_link(kind, source, target_dir) {
+        match link(source) {
             Ok(path) => created.push(path),
             Err(error) => failures.push(BatchFailure {
                 source: source.path.clone(),
@@ -230,19 +264,7 @@ pub fn create_link(
         return Err(LinkError::HardLinkNeedsFile(source.path.clone()));
     }
 
-    match fs::metadata(target_dir) {
-        Ok(metadata) if metadata.is_dir() => {}
-        Ok(_) => return Err(LinkError::MissingTargetDirectory(target_dir.to_path_buf())),
-        Err(error) if error.kind() == ErrorKind::NotFound => {
-            return Err(LinkError::MissingTargetDirectory(target_dir.to_path_buf()))
-        }
-        Err(error) => {
-            return Err(LinkError::TargetInaccessible {
-                path: target_dir.to_path_buf(),
-                error,
-            })
-        }
-    }
+    check_target_dir(target_dir)?;
 
     match source_is_dir(&source.path) {
         Ok(is_dir) if is_dir != source.is_dir => {
@@ -256,10 +278,37 @@ pub fn create_link(
         _ => {}
     }
 
-    let first = destination_for(target_dir, &source.path)?;
+    create_with_free_name(target_dir, &source.path, source.is_dir, |destination| {
+        create_platform_link(kind, source, destination)
+    })
+}
+
+pub(crate) fn check_target_dir(target_dir: &Path) -> Result<(), LinkError> {
+    match fs::metadata(target_dir) {
+        Ok(metadata) if metadata.is_dir() => Ok(()),
+        Ok(_) => Err(LinkError::MissingTargetDirectory(target_dir.to_path_buf())),
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            Err(LinkError::MissingTargetDirectory(target_dir.to_path_buf()))
+        }
+        Err(error) => Err(LinkError::TargetInaccessible {
+            path: target_dir.to_path_buf(),
+            error,
+        }),
+    }
+}
+
+/// Calls `create` with the name of `source` inside `target_dir`, numbered when
+/// that name is taken.
+pub(crate) fn create_with_free_name(
+    target_dir: &Path,
+    source: &Path,
+    is_dir: bool,
+    create: impl Fn(&Path) -> Result<(), LinkError>,
+) -> Result<PathBuf, LinkError> {
+    let first = destination_for(target_dir, source)?;
     let name = first
         .file_name()
-        .ok_or_else(|| LinkError::MissingFileName(source.path.clone()))?
+        .ok_or_else(|| LinkError::MissingFileName(source.to_path_buf()))?
         .to_os_string();
 
     // The name can be taken between the check and the creation, so an
@@ -268,12 +317,12 @@ pub fn create_link(
         let destination = if counter == 0 {
             first.clone()
         } else {
-            target_dir.join(numbered_name(&name, source.is_dir, counter))
+            target_dir.join(numbered_name(&name, is_dir, counter))
         };
         if fs::symlink_metadata(&destination).is_ok() {
             continue;
         }
-        match create_platform_link(kind, source, &destination) {
+        match create(&destination) {
             Ok(()) => return Ok(destination),
             Err(LinkError::CreateFailed { error, .. })
                 if error.kind() == ErrorKind::AlreadyExists => {}
@@ -304,7 +353,7 @@ fn numbered_name(name: &OsStr, is_dir: bool, counter: u32) -> OsString {
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
-fn creation_error(
+pub(crate) fn creation_error(
     kind: LinkKind,
     source: &Path,
     destination: &Path,
@@ -337,7 +386,7 @@ fn creation_error(
 /// `pathdiff` alone answers with an absolute path when the roots differ, so
 /// the roots are compared here first and only the remainder is passed on.
 #[cfg(windows)]
-fn relative_target(source: &Path, link_dir: &Path) -> Option<PathBuf> {
+pub(crate) fn relative_target(source: &Path, link_dir: &Path) -> Option<PathBuf> {
     use std::path::{Component, Prefix};
 
     fn split(path: &Path) -> Option<(OsString, PathBuf)> {
@@ -377,7 +426,7 @@ fn relative_target(source: &Path, link_dir: &Path) -> Option<PathBuf> {
 }
 
 #[cfg(windows)]
-fn create_platform_link(
+pub(crate) fn create_platform_link(
     kind: LinkKind,
     source: &PickedSource,
     destination: &Path,
@@ -405,7 +454,7 @@ fn create_platform_link(
 }
 
 #[cfg(not(windows))]
-fn create_platform_link(
+pub(crate) fn create_platform_link(
     _kind: LinkKind,
     source: &PickedSource,
     destination: &Path,
@@ -421,7 +470,7 @@ fn create_platform_link(
 }
 
 #[cfg(windows)]
-mod junction {
+pub(crate) mod junction {
     use crate::reparse::{is_network_target, mount_point_buffer, native_target, without_verbatim};
     use std::fs;
     use std::io;
@@ -448,9 +497,12 @@ mod junction {
             ));
         }
         let buffer = mount_point_buffer(&substitute, &without_verbatim(&wide(source)))?;
+        create_from_buffer(&buffer, destination)
+    }
 
+    pub fn create_from_buffer(buffer: &[u8], destination: &Path) -> io::Result<()> {
         fs::create_dir(destination)?;
-        let result = set_reparse_point(destination, &buffer);
+        let result = set_reparse_point(destination, buffer);
         if result.is_err() {
             let _ = fs::remove_dir(destination);
         }

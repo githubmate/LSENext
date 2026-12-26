@@ -1,5 +1,7 @@
 use crate::links::LinkKind;
-use std::ffi::{OsStr, OsString};
+#[cfg(windows)]
+use std::ffi::OsStr;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 const ERROR_CANCELLED: i32 = 1223;

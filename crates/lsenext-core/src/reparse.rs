@@ -1,4 +1,4 @@
-//! Byte layout of mount-point reparse data, kept free of Windows calls so that
+//! Byte layout of link reparse data, kept free of Windows calls so that
 //! it can be tested on any platform. Text is handled as UTF-16 units and never
 //! converted, because Windows names may contain unpaired surrogates.
 #![cfg_attr(not(windows), allow(dead_code))]
@@ -6,7 +6,8 @@
 use std::io;
 
 const IO_REPARSE_TAG_MOUNT_POINT: u32 = 0xA000_0003;
-const MAXIMUM_REPARSE_DATA_BUFFER_SIZE: usize = 16 * 1024;
+const IO_REPARSE_TAG_SYMLINK: u32 = 0xA000_000C;
+pub(crate) const MAXIMUM_REPARSE_DATA_BUFFER_SIZE: usize = 16 * 1024;
 /// Tag, data length and reserved field.
 const HEADER_SIZE: usize = 8;
 /// Offsets and lengths of the two names.
@@ -44,6 +45,66 @@ pub(crate) fn mount_point_buffer(substitute: &[u16], print: &[u16]) -> io::Resul
     Ok(buffer)
 }
 
+/// What a reparse point says it leads to, as stored on disk.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum ReparseTarget {
+    Symbolic { target: Vec<u16>, relative: bool },
+    Junction { target: Vec<u16> },
+    VolumeMountPoint { volume: Vec<u16> },
+}
+
+/// Reads a reparse buffer. `None` means another kind of reparse point, such as
+/// a cloud placeholder, or data that is not well formed.
+pub(crate) fn parse(buffer: &[u8]) -> Option<ReparseTarget> {
+    const SYMLINK_FLAG_RELATIVE: u8 = 1;
+    let u16_at = |at: usize| Some(u16::from_le_bytes(buffer.get(at..at + 2)?.try_into().ok()?));
+
+    let tag = u32::from_le_bytes(buffer.get(..4)?.try_into().ok()?);
+    let flags_size = match tag {
+        IO_REPARSE_TAG_SYMLINK => 4,
+        IO_REPARSE_TAG_MOUNT_POINT => 0,
+        _ => return None,
+    };
+    let names = HEADER_SIZE + NAME_FIELDS_SIZE;
+    let start = names + flags_size + usize::from(u16_at(HEADER_SIZE)?);
+    let length = usize::from(u16_at(HEADER_SIZE + 2)?);
+    let substitute: Vec<u16> = buffer
+        .get(start..start + length)?
+        .chunks_exact(2)
+        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+        .collect();
+
+    let target = win32_target(&substitute);
+    Some(if tag == IO_REPARSE_TAG_SYMLINK {
+        ReparseTarget::Symbolic {
+            target,
+            relative: buffer.get(names)? & SYMLINK_FLAG_RELATIVE != 0,
+        }
+    } else if is_volume_root(&target) {
+        ReparseTarget::VolumeMountPoint { volume: target }
+    } else {
+        ReparseTarget::Junction { target }
+    })
+}
+
+/// Converts a stored NT path back to a Win32 path.
+fn win32_target(native: &[u16]) -> Vec<u16> {
+    if native.starts_with(&units(r"\??\Volume{")) {
+        return replace_prefix(native, r"\??\", r"\\?\").unwrap_or_default();
+    }
+    replace_prefix(native, r"\??\UNC\", r"\\")
+        .or_else(|| replace_prefix(native, r"\??\", ""))
+        .unwrap_or_else(|| native.to_vec())
+}
+
+/// `\\?\Volume{guid}\` is a mounted volume. With anything after it, it is an
+/// ordinary junction to a folder on that volume.
+fn is_volume_root(target: &[u16]) -> bool {
+    let end = target.iter().position(|&unit| unit == u16::from(b'}'));
+    target.starts_with(&units(r"\\?\Volume{"))
+        && end.is_some_and(|end| target[end + 1..].iter().all(|&unit| unit == u16::from(b'\\')))
+}
+
 fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message)
 }
@@ -67,6 +128,15 @@ pub(crate) fn native_target(path: &[u16]) -> Vec<u16> {
 
 pub(crate) fn is_network_target(native: &[u16]) -> bool {
     native.starts_with(&units(r"\??\UNC\"))
+}
+
+/// The form that is exempt from the 260 character limit. `path` is absolute.
+pub(crate) fn to_verbatim(path: &[u16]) -> Vec<u16> {
+    if path.starts_with(&units(r"\\?\")) {
+        return path.to_vec();
+    }
+    replace_prefix(path, r"\\", r"\\?\UNC\")
+        .unwrap_or_else(|| [units(r"\\?\").as_slice(), path].concat())
 }
 
 /// The form shown to people, without the `\\?\` prefix.
@@ -126,5 +196,45 @@ mod tests {
         }
         assert!(mount_point_buffer(&[], &[]).is_err());
         assert!(mount_point_buffer(&[1, 0, 2], &[]).is_err());
+    }
+
+    #[test]
+    fn junctions_and_volume_mountpoints_are_told_apart() {
+        let parsed = |target: &str| parse(&mount_point_buffer(&units(target), &[]).unwrap()).unwrap();
+        assert_eq!(
+            parsed(r"\??\C:\Data"),
+            ReparseTarget::Junction { target: units(r"C:\Data") }
+        );
+        let volume = r"Volume{01234567-89ab-cdef-0123-456789abcdef}\";
+        assert_eq!(
+            parsed(&format!(r"\??\{volume}")),
+            ReparseTarget::VolumeMountPoint { volume: units(&format!(r"\\?\{volume}")) }
+        );
+        assert_eq!(
+            parsed(&format!(r"\??\{volume}Data")),
+            ReparseTarget::Junction { target: units(&format!(r"\\?\{volume}Data")) }
+        );
+    }
+
+    #[test]
+    fn damaged_or_foreign_reparse_data_is_not_a_link() {
+        let good = mount_point_buffer(&units(r"\??\C:\Data"), &[]).unwrap();
+        for length in 0..good.len() - 4 {
+            assert_eq!(parse(&good[..length]), None, "{length} bytes");
+        }
+        let mut cloud = good;
+        cloud[..4].copy_from_slice(&0x9000_001Au32.to_le_bytes());
+        assert_eq!(parse(&cloud), None);
+    }
+
+    #[test]
+    fn verbatim_paths() {
+        for (input, expected) in [
+            (r"C:\a", r"\\?\C:\a"),
+            (r"\\s\a", r"\\?\UNC\s\a"),
+            (r"\\?\C:\a", r"\\?\C:\a"),
+        ] {
+            assert_eq!(text(&to_verbatim(&units(input))), expected);
+        }
     }
 }

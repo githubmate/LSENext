@@ -2,7 +2,8 @@
 #![cfg(windows)]
 
 use lsenext_core::{
-    create_link, execute_batch, source_is_dir, BatchLinkError, LinkError, LinkKind, PickedSource,
+    copy_link, create_link, execute_batch, inspect_link, is_link, replace_link, source_is_dir,
+    BatchLinkError, ExistingLink, LinkError, LinkKind, PickedSource,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -204,4 +205,207 @@ fn symbolic_links_store_the_expected_target() {
     let link = symlink(LinkKind::RelativeSymbolic, &folder, &out).unwrap();
     assert_eq!(fs::read_link(&link).unwrap(), Path::new(r"..\folder"));
     assert_eq!(fs::read_to_string(link.join("inner.txt")).unwrap(), "inner");
+}
+
+fn link(kind: LinkKind, source: &Path, target: &Path) -> PathBuf {
+    create_link(kind, &picked(source), target).unwrap()
+}
+
+/// Every name in a folder, to show that no temporary link is left behind.
+fn names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<_> = fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn inspecting_a_hard_link_lists_every_name() {
+    let temp = TempDir::new();
+    let first = temp.file("\u{8cc7}.txt", "x");
+    assert!(!is_link(&first));
+    assert_eq!(inspect_link(&first).unwrap(), None);
+
+    let second = link(LinkKind::HardLink, &first, &temp.dir("one"));
+    let third = link(LinkKind::HardLink, &first, &temp.dir("two"));
+    assert!(is_link(&first) && is_link(&third));
+    let Some(ExistingLink::HardLink { mut names }) = inspect_link(&second).unwrap() else {
+        panic!("expected a hard link");
+    };
+    let mut expected = [first, second, third].map(|path| plain(path.canonicalize().unwrap()));
+    names.sort();
+    expected.sort();
+    assert_eq!(names, expected);
+}
+
+#[test]
+fn inspecting_and_copying_a_junction_keeps_its_target() {
+    let temp = TempDir::new();
+    let folder = temp.dir("data");
+    fs::write(folder.join("keep.txt"), "keep").unwrap();
+    assert!(!is_link(&folder));
+    let junction = link(LinkKind::Junction, &folder, &temp.dir("one"));
+    assert!(is_link(&junction));
+
+    let copy = copy_link(&junction, &temp.dir("two")).unwrap();
+    let expected = ExistingLink::Junction {
+        target: plain(folder.canonicalize().unwrap()),
+    };
+    for path in [&junction, &copy] {
+        assert_eq!(inspect_link(path).unwrap().as_ref(), Some(&expected));
+    }
+    let numbered = copy_link(&junction, &temp.dir("two")).unwrap();
+    assert_eq!(numbered.file_name().unwrap(), "data (1)");
+
+    fs::remove_dir_all(&folder).unwrap();
+    let dangling = copy_link(&junction, &temp.dir("three")).unwrap();
+    assert_eq!(inspect_link(&dangling).unwrap(), Some(expected));
+}
+
+#[test]
+fn copying_a_hard_link_adds_a_name_and_ordinary_items_are_refused() {
+    let temp = TempDir::new();
+    let file = temp.file("a.txt", "x");
+    let out = temp.dir("out");
+    assert!(matches!(copy_link(&file, &out), Err(LinkError::NotALink(_))));
+    assert!(matches!(copy_link(&temp.dir("real"), &out), Err(LinkError::NotALink(_))));
+    assert!(names(&out).is_empty());
+
+    let second = link(LinkKind::HardLink, &file, &temp.dir("one"));
+    let copy = copy_link(&second, &out).unwrap();
+    assert_same_file(&copy, &file);
+}
+
+#[test]
+fn replacing_a_junction_changes_only_the_link() {
+    let temp = TempDir::new();
+    let (old, new) = (temp.dir("old"), temp.dir("new"));
+    fs::write(old.join("old.txt"), "old").unwrap();
+    fs::write(new.join("new.txt"), "new").unwrap();
+    let out = temp.dir("out");
+    let junction = link(LinkKind::Junction, &old, &out);
+
+    replace_link(&junction, &new).unwrap();
+    assert_eq!(names(&junction), ["new.txt"]);
+    assert_eq!(names(&old), ["old.txt"], "the old target keeps its content");
+    assert_eq!(names(&out), ["old"], "no temporary link is left");
+
+    assert!(matches!(replace_link(&junction, &new), Err(LinkError::AlreadyLinked(_))));
+    fs::remove_dir_all(&new).unwrap();
+    replace_link(&junction, &old).unwrap();
+    assert_eq!(names(&junction), ["old.txt"], "a dangling link can be repaired");
+}
+
+#[test]
+fn replacing_a_hard_link_keeps_the_old_content_under_its_other_name() {
+    let temp = TempDir::new();
+    let (old, new) = (temp.file("old.txt", "old"), temp.file("new.txt", "new"));
+    let out = temp.dir("out");
+    let name = link(LinkKind::HardLink, &old, &out);
+    replace_link(&name, &new).unwrap();
+    assert_eq!(fs::read_to_string(&old).unwrap(), "old");
+    assert_eq!(fs::read_to_string(&name).unwrap(), "new");
+    assert_same_file(&name, &new);
+    assert_eq!(names(&out), ["old.txt"]);
+}
+
+#[test]
+fn replacing_refuses_ordinary_items_and_mismatched_sources() {
+    let temp = TempDir::new();
+    let (file, folder) = (temp.file("a.txt", "only copy"), temp.dir("folder"));
+    let other = temp.file("b.txt", "b");
+    assert!(matches!(replace_link(&file, &other), Err(LinkError::NotALink(_))));
+    assert_eq!(fs::read_to_string(&file).unwrap(), "only copy");
+    assert!(matches!(replace_link(&folder, &temp.dir("x")), Err(LinkError::NotALink(_))));
+
+    let junction = link(LinkKind::Junction, &folder, &temp.dir("out"));
+    let before = inspect_link(&junction).unwrap();
+    assert!(matches!(
+        replace_link(&junction, &file),
+        Err(LinkError::ReplacementKindMismatch(_))
+    ));
+    assert!(matches!(
+        replace_link(&junction, &temp.0.join("missing")),
+        Err(LinkError::SourceMissing(_))
+    ));
+    assert_eq!(inspect_link(&junction).unwrap(), before);
+}
+
+#[test]
+fn a_failed_replacement_puts_the_original_back() {
+    let temp = TempDir::new();
+    let folder = temp.dir("data");
+    let inner = temp.dir(r"data\inner");
+    fs::write(inner.join("inner.txt"), "x").unwrap();
+    let out = temp.dir("out");
+    let first = link(LinkKind::Junction, &folder, &out);
+    let second = link(LinkKind::Junction, &temp.dir("other"), &out);
+    let before = inspect_link(&second).unwrap();
+
+    // Another program holding the link open without sharing makes the rename
+    // fail after the new link has already been created.
+    use std::os::windows::fs::OpenOptionsExt;
+    const BACKUP_SEMANTICS_AND_OPEN_REPARSE_POINT: u32 = 0x0220_0000;
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .custom_flags(BACKUP_SEMANTICS_AND_OPEN_REPARSE_POINT)
+        .open(&second)
+        .unwrap();
+    assert!(replace_link(&second, &folder).is_err());
+    drop(lock);
+    assert_eq!(inspect_link(&second).unwrap(), before);
+    assert_eq!(names(&out), ["data", "other"]);
+
+    // The source is reached through the link itself. A junction stores the real
+    // folder, so this has to work and must not become a loop.
+    replace_link(&first, &first.join("inner")).unwrap();
+    assert_eq!(names(&first), ["inner.txt"]);
+}
+
+#[test]
+fn symbolic_links_are_inspected_copied_and_replaced() {
+    let temp = TempDir::new();
+    let (file, other) = (temp.file("a.txt", "a"), temp.file("b.txt", "b"));
+    let folder = temp.dir("folder");
+    let (one, deep) = (temp.dir("one"), temp.dir(r"two\three"));
+
+    let Some(absolute) = symlink(LinkKind::Symbolic, &file, &one) else {
+        return;
+    };
+    let relative = symlink(LinkKind::RelativeSymbolic, &file, &one).unwrap();
+    let directory = symlink(LinkKind::Symbolic, &folder, &one).unwrap();
+    let describe = |path: &Path| match inspect_link(path).unwrap() {
+        Some(ExistingLink::Symbolic {
+            target,
+            relative,
+            is_dir,
+        }) => (target, relative, is_dir),
+        found => panic!("expected a symbolic link, found {found:?}"),
+    };
+    assert_eq!(describe(&absolute), (file.clone(), false, false));
+    assert_eq!(describe(&relative), (r"..\a.txt".into(), true, false));
+    assert_eq!(describe(&directory), (folder.clone(), false, true));
+
+    let copy = copy_link(&relative, &deep).unwrap();
+    assert_eq!(describe(&copy), (r"..\..\a.txt".into(), true, false));
+    assert_eq!(fs::read_to_string(&copy).unwrap(), "a");
+    let copy = copy_link(&directory, &deep).unwrap();
+    assert_eq!(describe(&copy), (folder, false, true));
+
+    replace_link(&relative, &other).unwrap();
+    assert_eq!(describe(&relative), (r"..\b.txt".into(), true, false));
+    assert_eq!(fs::read_to_string(&relative).unwrap(), "b");
+    assert_eq!(fs::read_to_string(&file).unwrap(), "a");
+
+    // Reached through the link itself: this would end in a loop, so the
+    // original has to come back.
+    let nested = temp.dir(r"folder\nested");
+    let before = describe(&directory);
+    assert!(replace_link(&directory, &directory.join("nested")).is_err());
+    assert_eq!(describe(&directory), before);
+    assert!(nested.is_dir());
+    assert_eq!(names(&one).len(), 3, "no temporary link is left");
 }
