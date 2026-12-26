@@ -8,11 +8,11 @@ use lsenext_core::{
 };
 use std::ffi::c_void;
 use std::os::windows::ffi::OsStringExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 #[cfg(feature = "diagnostics")]
 use std::process::Command;
 use std::sync::OnceLock;
-use windows::core::{implement, Interface, GUID, HRESULT, PCSTR, PWSTR};
+use windows::core::{implement, Interface, GUID, HRESULT, HSTRING, PCSTR, PWSTR};
 use windows::Win32::Foundation::{
     BOOL, CLASS_E_CLASSNOTAVAILABLE, CLASS_E_NOAGGREGATION, E_FAIL, E_NOTIMPL, E_OUTOFMEMORY,
     E_POINTER, HINSTANCE, HMODULE, S_FALSE,
@@ -25,7 +25,7 @@ use windows::Win32::System::LibraryLoader::{DisableThreadLibraryCalls, GetModule
 use windows::Win32::UI::Shell::{
     FOS_PICKFOLDERS, IEnumExplorerCommand, IEnumExplorerCommand_Impl, IExplorerCommand,
     IExplorerCommand_Impl, IFileOpenDialog, IShellItem, IShellItemArray, ECF_DEFAULT, ECF_HASSUBCOMMANDS,
-    ECS_DISABLED, ECS_ENABLED, ECS_HIDDEN, SIGDN_FILESYSPATH,
+    ECS_DISABLED, ECS_ENABLED, ECS_HIDDEN, SHCreateItemFromParsingName, SIGDN_FILESYSPATH,
 };
 
 pub const CLSID_LSENEXT_FILE_ROOT: GUID = GUID::from_u128(0x32ad61d5_1919_4582_95dc_d9eb0bb6e000);
@@ -221,7 +221,14 @@ impl IExplorerCommand_Impl for RootCommand_Impl {
         _items: Option<&IShellItemArray>,
         _ok_to_be_slow: BOOL,
     ) -> windows::core::Result<u32> {
-        Ok(ECS_ENABLED.0 as u32)
+        // An empty submenu would be a dead end: a folder background offers
+        // nothing until a source is picked.
+        let state = if menu_command_kinds(self.kind, load_state().ok().flatten()).is_empty() {
+            ECS_HIDDEN
+        } else {
+            ECS_ENABLED
+        };
+        Ok(state.0 as u32)
     }
 
     fn Invoke(
@@ -769,7 +776,12 @@ fn items_all_files(items: Option<&IShellItemArray>) -> bool {
     !paths.is_empty() && paths.iter().all(|p| p.is_file())
 }
 
-fn pick_folder() -> Result<Option<PathBuf>, String> {
+fn folder_item(path: &Path) -> windows::core::Result<IShellItem> {
+    unsafe { SHCreateItemFromParsingName(&HSTRING::from(path), None) }
+}
+
+/// Asks for a folder, starting in `start` when that folder can be opened.
+fn pick_folder(start: Option<&Path>) -> Result<Option<PathBuf>, String> {
     const CLSID_FILEOPENDIALOG: GUID =
         GUID::from_u128(0xDC1C5A9C_E88A_4dde_A5A1_60F82A20AEF7);
 
@@ -784,6 +796,11 @@ fn pick_folder() -> Result<Option<PathBuf>, String> {
         dialog
             .SetOptions(FOS_PICKFOLDERS)
             .map_err(|e| format!("failed to set folder picker options: {}", e))?;
+
+        // Only a convenience, so the picker still opens if this fails.
+        if let Some(folder) = start.and_then(|path| folder_item(path).ok()) {
+            let _ = dialog.SetFolder(&folder);
+        }
 
         match dialog.Show(None) {
             Ok(()) => {}
@@ -813,7 +830,7 @@ fn create_links_from_selection(
     if source_paths.is_empty() {
         return Err("no files selected".to_string());
     }
-    let target = match pick_folder()? {
+    let target = match pick_folder(source_paths[0].parent())? {
         Some(target) => target,
         None => return Ok(()),
     };
@@ -825,6 +842,7 @@ fn create_links_from_selection(
 mod tests {
     use super::*;
     use lsenext_core::PickedSource;
+    use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 
     #[allow(unused_mut)]
     fn with_diagnostics(mut commands: Vec<CommandKind>) -> Vec<CommandKind> {
@@ -879,6 +897,23 @@ mod tests {
                 CommandKind::InspectLink,
             ])
         );
+    }
+
+    #[test]
+    fn background_without_a_pick_offers_nothing() {
+        assert_eq!(menu_command_kinds(RootKind::Background, None), with_diagnostics(vec![]));
+    }
+
+    #[test]
+    fn folder_picker_can_start_in_a_real_folder() {
+        let folder = std::env::temp_dir().join(format!("lsenext-資料-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let found = folder_item(&folder).and_then(|item| shell_item_path(&item));
+        let missing = folder_item(&folder.join("missing"));
+        std::fs::remove_dir(&folder).unwrap();
+        assert_eq!(found.unwrap().file_name(), folder.file_name());
+        assert!(missing.is_err());
     }
 
     #[test]
