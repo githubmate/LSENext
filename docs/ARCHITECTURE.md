@@ -31,11 +31,14 @@ lsenext-helper.exe -- lsenext-core
 
 ## Proposed additions
 
-Nothing in the "needs approval" rows is built before the owner approves it.
+Nothing in the "needs approval" rows is built before the owner approves it. On
+2026-12-26 the owner chose small link features first, so the background worker
+is **on hold**.
 
 | Part | Where it goes | New dependency | Approval |
 | --- | --- | --- | --- |
-| File identity, reading links, inspect, copy, replace, mountpoints | extends `reparse.rs`, `links.rs` and `operations.rs`; one new file for file identity | none | not needed, no structural change |
+| File identity, inspect, copy and replace links | built: `existing.rs`, extending `reparse.rs`, `links.rs` and `operations.rs` | none | not needed, no structural change |
+| Volume mountpoints | extends the same modules | none | not needed, no structural change |
 | Clone, Smart Copy, Smart Move | one new module in `lsenext-core` that walks a folder tree | none | not needed once the worker is approved |
 | **Background worker** | the existing `lsenext-helper.exe`, with new commands | none | **needed** |
 | Overlay icons | separate small DLL | none | needed, milestone 6 |

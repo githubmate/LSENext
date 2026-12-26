@@ -31,10 +31,14 @@ Runs are recorded in [ARM64_COMPATIBILITY.md](ARM64_COMPATIBILITY.md).
 | [ ] | Drop symbolic link, relative | implemented | pass, CI only | not tested |
 | [ ] | Administrator prompt for symbolic links | implemented | not tested; only argument quoting is | not tested |
 | [ ] | Drag-and-drop menu | none | | |
-| [ ] | Volume mountpoints | none | | |
-| [ ] | Copy an existing link as a link | none | | |
-| [ ] | Replace the target of a link | none | | |
-| [ ] | Show link count, sibling names and target | none | | |
+| [ ] | Create, copy or replace volume mountpoints | none | | |
+| [ ] | Copy a hard link or junction as a link | implemented | pass, PC and CI | not tested |
+| [ ] | Copy a symbolic link as a link | implemented | pass, CI only | not tested |
+| [ ] | Replace the target of a hard link or junction | implemented | pass, PC and CI | not tested |
+| [ ] | Replace the target of a symbolic link | implemented | pass, CI only | not tested |
+| [ ] | Show hard link names or a junction's target | implemented | pass, PC and CI | not tested |
+| [ ] | Show a symbolic link's target | implemented | pass, CI only | not tested |
+| [ ] | Show a mountpoint's volume | implemented | not tested on a real mountpoint | not tested |
 
 ## Behaviour of link creation
 
@@ -46,6 +50,8 @@ Runs are recorded in [ARM64_COMPATIBILITY.md](ARM64_COMPATIBILITY.md).
 | [x] | Unicode file names, hard links | works | pass, PC and CI |
 | [x] | Removing a junction keeps the target's contents | works | pass, PC and CI |
 | [x] | A deleted source is reported and the rest continue | works | pass, PC and CI |
+| [x] | A failed replacement leaves the original link | works for a junction held open by another program | pass, PC and CI |
+| [x] | Replacing or copying refuses ordinary files and folders | works | pass, PC and CI |
 | [ ] | Hard link to another volume is refused clearly | implemented | only the message is tested; needs a second volume |
 
 ## Folder operations
@@ -82,10 +88,9 @@ Runs are recorded in [ARM64_COMPATIBILITY.md](ARM64_COMPATIBILITY.md).
 - Windows honours only a limited number of overlay handlers, shared with
   OneDrive and others.
 
-## Top five missing features, in build order
+## Largest missing features
 
-1. Background worker with progress and cancellation; items 2 and 3 need it.
-2. Hardlink Clone and Symbolic Link Clone.
-3. Smart Copy, the highest-value gap.
-4. Inspecting, copying and replacing existing links.
-5. Volume mountpoints.
+1. Smart Copy. On hold until the background worker is approved.
+2. Hardlink Clone and Symbolic Link Clone. On hold for the same reason.
+3. Volume mountpoints. No approval needed.
+4. Overlay icons and the settings application, milestones 6 and 7.

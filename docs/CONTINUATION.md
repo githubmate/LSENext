@@ -43,12 +43,42 @@ be wrong when the destination folder is itself reached through a link. Mapped
 network drives are often not visible to the elevated helper. A file name that
 is not valid Unicode cannot be picked, but can be linked directly.
 
-## Next: milestone 2
+## Milestone 2: existing links
 
-1. `identity.rs`: volume serial number and 128-bit file ID through
-   `GetFileInformationByHandleEx(FileIdInfo)`, and names through
-   `FindFirstFileNameW`.
-2. Extend `reparse.rs` with a parser that tells symbolic links, junctions and
-   volume mountpoints apart.
-3. Inspect, copy and validate operations on top of these, each with a test that
-   reads the result back.
+Branch `milestone-2-existing-links`, on top of milestone 1. No new dependency,
+crate or process.
+
+**Added**
+
+- *Inspect Link*: names of a hard link, or the target of a symbolic link,
+  junction or volume mountpoint.
+- *Drop Copy of Link*: pick links, then copy them as links. A relative symbolic
+  link gets a new relative target so that it leads to the same place.
+- *Replace Link Target...*: pick the new target, then choose this on the link.
+  It asks first.
+
+The commands appear only where they apply. The only new file is `existing.rs`;
+`reparse.rs`, `links.rs`, `operations.rs`, the helper and the shell are extended.
+
+**How a replacement stays safe:** the new link is created beside the old one,
+the two are swapped by renaming, the result is checked, and only then is the old
+link removed. A failure puts the old link back. A file with a single name is
+never replaced, because that would lose its content.
+
+**Known limits**
+
+- Volume mountpoints can be inspected but not created, copied or replaced.
+- A replaced link gets default permissions and dates, not those of the old link.
+- If the process is killed during a swap, the old link may remain beside its
+  place as `lsenext-<number>-<number>.tmp`.
+- Replacing needs 128-bit file IDs, which NTFS and ReFS provide. Elsewhere it
+  fails before changing anything.
+
+## Next
+
+The owner chose small link features first and has **not** approved long folder
+operations in the helper. Do not start clones, Smart Copy or Smart Move before
+that approval. The design is in [ARCHITECTURE.md](ARCHITECTURE.md).
+
+Ready to do without it: creating, copying and replacing volume mountpoints, and
+trying the menu in Explorer on ARM64, which most checklist boxes wait for.
