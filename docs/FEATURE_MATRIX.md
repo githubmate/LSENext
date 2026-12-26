@@ -32,7 +32,7 @@ Runs are recorded in [ARM64_COMPATIBILITY.md](ARM64_COMPATIBILITY.md).
 | [ ] | Drop junction | implemented | pass, PC and CI | not tested | pass |
 | [ ] | Drop symbolic link, absolute | implemented | pass for files, PC and CI | not tested | pass |
 | [ ] | Drop symbolic link, relative | implemented | pass, PC and CI | not tested | pass |
-| [ ] | Create links from the selection, choosing the folder | implemented | pass, PC and CI (same code as Drop) | not tested | partial: the folder picker opens and cancels cleanly |
+| [ ] | Create links from the selection, choosing the folder | implemented | pass, PC and CI (same code as Drop) | not tested | pass for symbolic links; relative and hard links, junctions not tested |
 | [ ] | Administrator prompt for symbolic links | implemented | not tested; only argument quoting is | not tested | not tested |
 | [ ] | Drag-and-drop menu | none | | | |
 | [ ] | Create, copy or replace volume mountpoints | none | | | |

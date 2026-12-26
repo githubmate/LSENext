@@ -78,13 +78,22 @@ never replaced, because that would lose its content.
 registered unpacked with Developer Mode on): Pick, the four Drop commands, Drop
 Copy, Replace and Inspect on a symbolic link, and Clear. All seven links made
 were correct on disk, the originals were unchanged and no temporary file was
-left. Two flaws seen there were then fixed, but
-the fixes have not been tried by hand:
+left. Two flaws seen there were fixed in `52958a2`
+and the fixes tried by hand in Arke:
 
 - With nothing picked, LSENext on a folder's background was an empty submenu.
-  The entry now hides itself.
+  The entry now hides itself. Arke may show it greyed out once, because it
+  remembers the previous menu.
 - The folder picker of the *Create ... Links...* commands opened in Documents.
-  It now starts in the folder of the selected item.
+  It now starts in the folder of the selected item. *Create Symbolic Links...*
+  was used through to a correct link.
+
+**Open question, for the installer work:** removing the package while its
+`dllhost.exe` was running took 99 seconds, and Windows closed that process as
+not responding. The process had been open for 47 minutes. Other packaged menus
+(Notepad, VS Code, OneDrive) stay open just as long on that PC, and it had no
+window left open when checked later, so no leak is known. Not yet compared:
+removal with the process closed, or removal of another app's package.
 
 ## Next
 

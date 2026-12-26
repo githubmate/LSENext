@@ -17,7 +17,8 @@ loads it, and on ARM64 Windows that process is native ARM64.
 Machine: Snapdragon X Plus X1P42100, Windows 11 Home 26H2 build 26300.10253,
 rustc 1.100.1 with host `aarch64-pc-windows-msvc`, MSVC 14.52.37025 with native
 ARM64 `link.exe`. Standard user, one NTFS volume. Developer
-Mode was off until the last three rows.
+Mode was off until the symbolic link tests that
+require it.
 
 | Date | Revision | Check | Result |
 | --- | --- | --- | --- |
@@ -31,6 +32,9 @@ Mode was off until the last three rows.
 | 2026-12-26 | fork `a67e4a8` | the 2 symbolic link tests, `LSENEXT_REQUIRE_SYMLINKS=1` | 2 passed, 0 failed |
 | 2026-12-26 | fork `a67e4a8` | register the package unpacked; load the DLL in `dllhost.exe` | succeeded, in a native ARM64 process |
 | 2026-12-26 | fork `a67e4a8` | menu used by hand in Arke 0.15.1, links checked on disk | 7 of 7 links correct; details in [FEATURE_MATRIX.md](FEATURE_MATRIX.md) |
+| 2026-12-26 | fork `52958a2` | `cargo test --workspace`, `LSENEXT_REQUIRE_SYMLINKS=1` | 44 passed, 0 failed, 0 skipped |
+| 2026-12-26 | fork `52958a2` | release build; `verify-arm64.ps1` on the 2 trial files | all `0xAA64` |
+| 2026-12-26 | fork `52958a2` | both menu fixes used by hand in Arke, new link checked on disk | pass |
 
 GitHub's `windows-11-arm` machine, same day, nothing skipped, so symbolic links
 are included: 31 passed at `7c9a4b2` and 42 passed at `a67e4a8`. That is a
