@@ -1,0 +1,49 @@
+# ARM64 compatibility
+
+## Terms
+
+| Term | Meaning | Usable here |
+| --- | --- | --- |
+| ARM64 native | PE machine `0xAA64`, ARM64 code throughout | yes, this is what we ship |
+| ARM64EC | ARM64 code that follows the x64 calling rules so it can mix with x64 code in one process; PE machine reads as x64 | no: a native ARM64 `dllhost.exe` cannot load it |
+| x64 emulation | x64 programs translated by Windows on ARM | fine for stand-alone programs, not for a shell extension DLL |
+| ARM64-compatible installer | an installer that runs on ARM64, possibly emulated, and says nothing about the files inside | not enough by itself |
+
+The host process decides. A shell extension DLL must match the process that
+loads it, and on ARM64 Windows that process is native ARM64.
+
+## Hardware record
+
+Machine: Snapdragon X Plus X1P42100, Windows 11 Home 26H2 build 26300.10253,
+rustc 1.100.1 with host `aarch64-pc-windows-msvc`, MSVC 14.52.37025 with native
+ARM64 `link.exe`. Standard user, Developer Mode off, one NTFS volume.
+
+| Date | Revision | Check | Result |
+| --- | --- | --- | --- |
+| 2026-12-26 | upstream `eb2b0d7` | `cargo test --workspace` | 21 passed, 0 failed |
+| 2026-12-26 | upstream `eb2b0d7` | release build for `aarch64-pc-windows-msvc` | succeeded |
+| 2026-12-26 | upstream `eb2b0d7` | PE machine of the DLL and three executables | all `0xAA64` |
+
+**Not yet tested on ARM64 hardware:** COM registration, loading the DLL in
+Explorer's surrogate, the context menu itself, the installer, elevated retry,
+symbolic link creation (Developer Mode is off), and anything needing a second
+NTFS volume.
+
+## How the architecture is checked
+
+`scripts/verify-arm64.ps1` reads the PE header of every `.exe` and `.dll` it is
+given and fails on a mismatch, an unreadable file, or an empty folder.
+`package.ps1` runs it on the files to be packaged, and CI runs it on each build.
+
+CI tests natively on GitHub's `windows-11-arm` machines as well as on x64. A CI
+pass shows that the code runs on ARM64 Windows. It does not test Explorer.
+
+## Risks specific to ARM64
+
+| Risk | State |
+| --- | --- |
+| x64 DLL packaged by mistake | caught by the check script |
+| The identity package is marked `neutral`, so Windows does not reject a package holding the wrong architecture | open; the script is the safeguard |
+| Installer custom action from WiX must match the package architecture | selected by `$(sys.BUILDARCHSHORT)`; not yet run on hardware |
+| The packaging script prefers x64 SDK tools, which run emulated | works by design of Windows; native tools are an optional improvement |
+| Overlay handlers load directly into Explorer | design rule: separate ARM64 DLL |
