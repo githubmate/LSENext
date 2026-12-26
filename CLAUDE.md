@@ -17,6 +17,30 @@ This repository is LSENext, a Windows 11-oriented Link Shell Extension successor
 - Do not revert unrelated user changes.
 - Prefer ASCII unless a file already uses another encoding or language intentionally.
 
+## Fork rules
+
+This fork stays close to upstream (`SunnyYYLin/LSENext`). For every new feature:
+
+- Look for an existing module to extend before adding one.
+- Reuse the existing Windows API wrappers and keep one copy of filesystem logic, in `lsenext-core`.
+- Add a dependency only when the workspace has nothing that does the job, and say why in the commit.
+- Keep upstream names, layout and formatting; do not reformat or move code that the change does not need.
+- One concern per commit, so that upstream changes merge easily and a fix can be offered upstream by itself.
+- Get the owner's approval before a large architectural change (new crate, process, DLL or dependency tree).
+- Tick a feature in `docs/FEATURE_MATRIX.md` only after an actual test has passed on ARM64 Windows.
+
+## Fork rules
+
+This fork stays close to upstream (`SunnyYYLin/LSENext`). For every new feature:
+
+- Look for an existing module to extend before adding one.
+- Reuse the existing Windows API wrappers and keep one copy of filesystem logic, in `lsenext-core`.
+- Add a dependency only when the workspace has nothing that does the job, and say why in the commit.
+- Keep upstream names, layout and formatting; do not reformat or move code that the change does not need.
+- One concern per commit, so that upstream changes merge easily and a fix can be offered upstream by itself.
+- Get the owner's approval before a large architectural change (new crate, process, DLL or dependency tree).
+- Tick a feature in `docs/FEATURE_MATRIX.md` only after an actual test has passed on ARM64 Windows.
+
 ## Command rules
 
 - Use `cargo test --workspace` for validation unless a narrower test is enough.
