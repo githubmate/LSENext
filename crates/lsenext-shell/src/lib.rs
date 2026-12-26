@@ -2,7 +2,8 @@
 #![allow(non_snake_case)]
 
 use lsenext_core::{
-    clear_state, create_links_from_paths, drop_picked_links, load_state, save_sources, show_error,
+    ask_yes_no, clear_state, copy_picked_links, create_links_from_paths, drop_picked_links,
+    inspect_link, is_link, load_state, replace_link_with, save_sources, show_error, show_info,
     LinkKind, SelectionState,
 };
 use std::ffi::c_void;
@@ -52,6 +53,12 @@ pub const CLSID_LSENEXT_CREATE_JUNCTION: GUID =
     GUID::from_u128(0x32ad61d5_1919_4582_95dc_d9eb0bb6e00c);
 pub const CLSID_LSENEXT_CREATE_HARDLINK: GUID =
     GUID::from_u128(0x32ad61d5_1919_4582_95dc_d9eb0bb6e00d);
+pub const CLSID_LSENEXT_DROP_LINK_COPY: GUID =
+    GUID::from_u128(0x32ad61d5_1919_4582_95dc_d9eb0bb6e00e);
+pub const CLSID_LSENEXT_REPLACE_LINK: GUID =
+    GUID::from_u128(0x32ad61d5_1919_4582_95dc_d9eb0bb6e00f);
+pub const CLSID_LSENEXT_INSPECT_LINK: GUID =
+    GUID::from_u128(0x32ad61d5_1919_4582_95dc_d9eb0bb6e010);
 
 static MODULE_PATH: OnceLock<PathBuf> = OnceLock::new();
 
@@ -92,6 +99,9 @@ pub enum CommandKind {
     CreateRelativeSymbolic,
     CreateJunction,
     CreateHardLink,
+    DropLinkCopy,
+    ReplaceLink,
+    InspectLink,
     ClearSource,
     #[cfg(feature = "diagnostics")]
     Diagnostics,
@@ -109,6 +119,9 @@ impl CommandKind {
             Self::CreateRelativeSymbolic => CLSID_LSENEXT_CREATE_RELATIVE_SYMBOLIC,
             Self::CreateJunction => CLSID_LSENEXT_CREATE_JUNCTION,
             Self::CreateHardLink => CLSID_LSENEXT_CREATE_HARDLINK,
+            Self::DropLinkCopy => CLSID_LSENEXT_DROP_LINK_COPY,
+            Self::ReplaceLink => CLSID_LSENEXT_REPLACE_LINK,
+            Self::InspectLink => CLSID_LSENEXT_INSPECT_LINK,
             Self::ClearSource => CLSID_LSENEXT_CLEAR_SOURCE,
             #[cfg(feature = "diagnostics")]
             Self::Diagnostics => CLSID_LSENEXT_DIAGNOSTICS,
@@ -126,6 +139,9 @@ impl CommandKind {
             CLSID_LSENEXT_CREATE_RELATIVE_SYMBOLIC => Some(Self::CreateRelativeSymbolic),
             CLSID_LSENEXT_CREATE_JUNCTION => Some(Self::CreateJunction),
             CLSID_LSENEXT_CREATE_HARDLINK => Some(Self::CreateHardLink),
+            CLSID_LSENEXT_DROP_LINK_COPY => Some(Self::DropLinkCopy),
+            CLSID_LSENEXT_REPLACE_LINK => Some(Self::ReplaceLink),
+            CLSID_LSENEXT_INSPECT_LINK => Some(Self::InspectLink),
             CLSID_LSENEXT_CLEAR_SOURCE => Some(Self::ClearSource),
             #[cfg(feature = "diagnostics")]
             CLSID_LSENEXT_DIAGNOSTICS => Some(Self::Diagnostics),
@@ -140,6 +156,7 @@ impl CommandKind {
                 | Self::DropRelativeSymbolic
                 | Self::DropJunction
                 | Self::DropHardLink
+                | Self::DropLinkCopy
         )
     }
 
@@ -154,6 +171,9 @@ impl CommandKind {
             Self::CreateRelativeSymbolic => LinkKind::RelativeSymbolic.create_title(),
             Self::CreateJunction => LinkKind::Junction.create_title(),
             Self::CreateHardLink => LinkKind::HardLink.create_title(),
+            Self::DropLinkCopy => "Drop Copy of Link",
+            Self::ReplaceLink => "Replace Link Target...",
+            Self::InspectLink => "Inspect Link",
             Self::ClearSource => "Clear Link Source",
             #[cfg(feature = "diagnostics")]
             Self::Diagnostics => "Debug Diagnostics",
@@ -283,6 +303,26 @@ impl IExplorerCommand_Impl for MenuCommand_Impl {
                     ECS_HIDDEN
                 }
             }
+            CommandKind::DropLinkCopy => {
+                // Checking every item could slow the menu down for a large
+                // pick. Anything that is not a link is reported on use.
+                const CHECKED: usize = 16;
+                let all_links = load_state().ok().flatten().is_some_and(|state| {
+                    state.sources.iter().take(CHECKED).all(|source| is_link(&source.path))
+                });
+                if all_links {
+                    ECS_ENABLED
+                } else {
+                    ECS_HIDDEN
+                }
+            }
+            CommandKind::ReplaceLink | CommandKind::InspectLink => {
+                if single_item_path(items).is_ok_and(|path| is_link(&path)) {
+                    ECS_ENABLED
+                } else {
+                    ECS_HIDDEN
+                }
+            }
             CommandKind::CreateSymbolic | CommandKind::CreateRelativeSymbolic => ECS_ENABLED,
             CommandKind::CreateJunction => {
                 if items_all_dirs(items) {
@@ -323,6 +363,9 @@ impl IExplorerCommand_Impl for MenuCommand_Impl {
             CommandKind::CreateHardLink => {
                 create_links_from_selection(items, LinkKind::HardLink)
             }
+            CommandKind::DropLinkCopy => drop_link_copies(items),
+            CommandKind::ReplaceLink => replace_selected_link(items),
+            CommandKind::InspectLink => inspect_selected_link(items),
             CommandKind::ClearSource => clear_state().map(|_| ()).map_err(|err| err.to_string()),
             #[cfg(feature = "diagnostics")]
             CommandKind::Diagnostics => {
@@ -534,10 +577,16 @@ pub fn menu_command_kinds(root_kind: RootKind, state: Option<SelectionState>) ->
             CommandKind::CreateJunction,
             CommandKind::CreateHardLink,
         ]);
+        if has_one_source(&state) {
+            commands.push(CommandKind::ReplaceLink);
+        }
+        commands.push(CommandKind::InspectLink);
         #[cfg(feature = "diagnostics")]
         commands.push(CommandKind::Diagnostics);
         return commands;
     }
+    let on_folder = root_kind == RootKind::Directory;
+    let can_replace = on_folder && has_one_source(&state);
     if let Some(state) = state {
         commands.push(CommandKind::DropSymbolic);
         commands.push(CommandKind::DropRelativeSymbolic);
@@ -547,11 +596,22 @@ pub fn menu_command_kinds(root_kind: RootKind, state: Option<SelectionState>) ->
         if LinkKind::HardLink.supports_sources(&state.sources) {
             commands.push(CommandKind::DropHardLink);
         }
+        commands.push(CommandKind::DropLinkCopy);
+        if can_replace {
+            commands.push(CommandKind::ReplaceLink);
+        }
         commands.push(CommandKind::ClearSource);
+    }
+    if on_folder {
+        commands.push(CommandKind::InspectLink);
     }
     #[cfg(feature = "diagnostics")]
     commands.push(CommandKind::Diagnostics);
     commands
+}
+
+fn has_one_source(state: &Option<SelectionState>) -> bool {
+    state.as_ref().is_some_and(|state| state.sources.len() == 1)
 }
 
 #[cfg(feature = "diagnostics")]
@@ -595,11 +655,52 @@ fn pick_sources(items: Option<&IShellItemArray>) -> Result<(), String> {
 }
 
 fn drop_links(items: Option<&IShellItemArray>, kind: LinkKind) -> Result<(), String> {
-    let targets = shell_item_paths(items).map_err(|err| err.message().to_string())?;
-    let [target] = targets.as_slice() else {
-        return Err("Select exactly one destination folder.".to_string());
+    let target = single_item_path(items)?;
+    drop_picked_links(kind, &target, &require_helper()?).map_err(|err| err.to_string())
+}
+
+fn drop_link_copies(items: Option<&IShellItemArray>) -> Result<(), String> {
+    let target = single_item_path(items)?;
+    copy_picked_links(&target, &require_helper()?).map_err(|err| err.to_string())
+}
+
+fn inspect_selected_link(items: Option<&IShellItemArray>) -> Result<(), String> {
+    let path = single_item_path(items)?;
+    match inspect_link(&path).map_err(|err| err.to_string())? {
+        Some(link) => show_info(&format!("{}\n\n{}", path.display(), link)),
+        None => show_info(&format!("{}\n\nThis is not a link.", path.display())),
+    }
+    Ok(())
+}
+
+fn replace_selected_link(items: Option<&IShellItemArray>) -> Result<(), String> {
+    let link = single_item_path(items)?;
+    let state = load_state().map_err(|err| err.to_string())?;
+    let sources = state.map(|state| state.sources).unwrap_or_default();
+    let [source] = sources.as_slice() else {
+        return Err("Pick exactly one link source before replacing a link.".to_string());
     };
-    drop_picked_links(kind, target, &require_helper()?).map_err(|err| err.to_string())
+    let current = inspect_link(&link)
+        .map_err(|err| err.to_string())?
+        .ok_or_else(|| format!("This is not a link: {}", link.display()))?;
+    let question = format!(
+        "Replace this link?\n\n{}\n\n{}\n\nNew target:\n{}",
+        link.display(),
+        current,
+        source.path.display(),
+    );
+    if !ask_yes_no("LSENext", &question) {
+        return Ok(());
+    }
+    replace_link_with(&link, &source.path, &require_helper()?).map_err(|err| err.to_string())
+}
+
+fn single_item_path(items: Option<&IShellItemArray>) -> Result<PathBuf, String> {
+    let mut paths = shell_item_paths(items).map_err(|err| err.message().to_string())?;
+    match paths.pop() {
+        Some(path) if paths.is_empty() => Ok(path),
+        _ => Err("Select exactly one item.".to_string()),
+    }
 }
 
 fn require_helper() -> Result<PathBuf, String> {
@@ -748,7 +849,10 @@ mod tests {
                 CommandKind::DropSymbolic,
                 CommandKind::DropRelativeSymbolic,
                 CommandKind::DropHardLink,
+                CommandKind::DropLinkCopy,
+                CommandKind::ReplaceLink,
                 CommandKind::ClearSource,
+                CommandKind::InspectLink,
             ])
         );
     }
@@ -769,16 +873,19 @@ mod tests {
                 CommandKind::DropSymbolic,
                 CommandKind::DropRelativeSymbolic,
                 CommandKind::DropJunction,
+                CommandKind::DropLinkCopy,
+                CommandKind::ReplaceLink,
                 CommandKind::ClearSource,
+                CommandKind::InspectLink,
             ])
         );
     }
 
     #[test]
-    fn no_state_only_shows_pick_source() {
+    fn no_state_shows_pick_source_and_inspect() {
         assert_eq!(
             menu_command_kinds(RootKind::Directory, None),
-            with_diagnostics(vec![CommandKind::PickSource])
+            with_diagnostics(vec![CommandKind::PickSource, CommandKind::InspectLink])
         );
     }
 
@@ -792,6 +899,7 @@ mod tests {
                 CommandKind::CreateRelativeSymbolic,
                 CommandKind::CreateJunction,
                 CommandKind::CreateHardLink,
+                CommandKind::InspectLink,
             ])
         );
     }
@@ -811,6 +919,7 @@ mod tests {
                 CommandKind::DropSymbolic,
                 CommandKind::DropRelativeSymbolic,
                 CommandKind::DropJunction,
+                CommandKind::DropLinkCopy,
                 CommandKind::ClearSource,
             ])
         );
@@ -831,6 +940,7 @@ mod tests {
                 CommandKind::DropSymbolic,
                 CommandKind::DropRelativeSymbolic,
                 CommandKind::DropHardLink,
+                CommandKind::DropLinkCopy,
                 CommandKind::ClearSource,
             ])
         );
@@ -857,7 +967,9 @@ mod tests {
                 CommandKind::PickSource,
                 CommandKind::DropSymbolic,
                 CommandKind::DropRelativeSymbolic,
+                CommandKind::DropLinkCopy,
                 CommandKind::ClearSource,
+                CommandKind::InspectLink,
             ])
         );
     }

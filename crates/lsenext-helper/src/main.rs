@@ -6,9 +6,9 @@ mod registration;
 
 use anyhow::{bail, Context, Result};
 use lsenext_core::{
-    ask_yes_no, clear_state, create_links_from_paths, drop_picked_links, is_developer_mode_enabled,
-    open_developer_settings, prompt_developer_mode_if_needed, save_sources, show_error, show_info,
-    LinkKind,
+    ask_yes_no, clear_state, copy_links_from_paths, create_links_from_paths, drop_picked_links,
+    is_developer_mode_enabled, open_developer_settings, prompt_developer_mode_if_needed,
+    replace_link_with, save_sources, show_error, show_info, LinkKind,
 };
 use registration::{
     prepare_machine_registration, register_package_identity,
@@ -70,6 +70,22 @@ fn run() -> Result<()> {
                 .ok_or_else(|| anyhow::anyhow!("unknown link kind: {}", kind_str))?;
             create_links_from_paths(kind, &target, &sources, &env::current_exe()?)?;
         }
+        "copy-links" => {
+            let target = args
+                .next()
+                .map(PathBuf::from)
+                .context("target directory argument is required")?;
+            let sources: Vec<PathBuf> = args.map(PathBuf::from).collect();
+            copy_links_from_paths(&target, &sources, &env::current_exe()?)?;
+        }
+        "replace-link" => {
+            let link = args.next().map(PathBuf::from).context("link argument is required")?;
+            let source = args
+                .next()
+                .map(PathBuf::from)
+                .context("source argument is required")?;
+            replace_link_with(&link, &source, &env::current_exe()?)?;
+        }
         "clear" => {
             clear_state()?;
         }
@@ -111,7 +127,7 @@ fn run() -> Result<()> {
             unregister_package_identity()?;
         }
         _ => {
-            bail!("usage: lsenext-helper <pick-source|drop-symlink|drop-relative-symlink|drop-junction|drop-hardlink|create-links|clear|about|check-dev-mode|open-dev-settings|register-package|prepare-machine-registration|trust-package-certificate-machine|unregister-package> [paths]");
+            bail!("usage: lsenext-helper <pick-source|drop-symlink|drop-relative-symlink|drop-junction|drop-hardlink|create-links|copy-links|replace-link|clear|about|check-dev-mode|open-dev-settings|register-package|prepare-machine-registration|trust-package-certificate-machine|unregister-package> [paths]");
         }
     }
     Ok(())
