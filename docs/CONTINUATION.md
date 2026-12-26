@@ -88,12 +88,12 @@ and the fixes tried by hand in Arke:
   It now starts in the folder of the selected item. *Create Symbolic Links...*
   was used through to a correct link.
 
-**Open question, for the installer work:** removing the package while its
-`dllhost.exe` was running took 99 seconds, and Windows closed that process as
-not responding. The process had been open for 47 minutes. Other packaged menus
-(Notepad, VS Code, OneDrive) stay open just as long on that PC, and it had no
-window left open when checked later, so no leak is known. Not yet compared:
-removal with the process closed, or removal of another app's package.
+**Known problem, for the installer work:** removing the package while its
+`dllhost.exe` is running takes about 98 seconds (seen twice), and Windows closes
+that process as not responding. With no such process it took 1.3 seconds (one
+run). The process stays open while a file manager holds the menu commands, as it
+does for other packaged menus on that PC, so no leak is known. Whether another
+app's package is removed as slowly has not been compared.
 
 ## Next
 
