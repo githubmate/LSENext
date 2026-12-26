@@ -35,6 +35,10 @@ Copy-Item -Force -Path $helper -Destination $dist
 Copy-Item -Force -Path $register -Destination $dist
 Copy-Item -Force -Path $unregister -Destination $dist
 Copy-Item -Force -Path $shell -Destination (Join-Path $dist "lsenext-shell.dll")
+& (Join-Path $PSScriptRoot "verify-arm64.ps1") -Path $dist -Architecture $Architecture
+if ($LASTEXITCODE -ne 0) {
+    throw "Architecture check failed for $dist"
+}
 Copy-Item -Force -Recurse -Path (Join-Path $repo "resources") -Destination $dist
 Copy-Item -Force -Recurse -Path (Join-Path $repo "packaging") -Destination $dist
 Copy-Item -Force -Path (Join-Path $repo "packaging\AppxManifest.xml") -Destination $dist

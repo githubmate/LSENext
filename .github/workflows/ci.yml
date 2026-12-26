@@ -2,21 +2,45 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'milestone-*']
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   test:
-    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            architecture: x64
+          - os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            architecture: arm64
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: x86_64-pc-windows-msvc,aarch64-pc-windows-msvc
+          targets: ${{ matrix.target }}
       - name: Test
-        run: cargo test --workspace
-      - name: Build x64
-        run: cargo build --workspace --release --target x86_64-pc-windows-msvc
-      - name: Build arm64
-        run: cargo build --workspace --release --target aarch64-pc-windows-msvc
+        env:
+          # Fail instead of skipping when symbolic links cannot be created.
+          LSENEXT_REQUIRE_SYMLINKS: '1'
+        run: cargo test --workspace --target ${{ matrix.target }}
+      - name: Build
+        run: cargo build --workspace --release --target ${{ matrix.target }}
+      - name: Check binary architecture
+        shell: pwsh
+        run: ./scripts/verify-arm64.ps1 -Path target/${{ matrix.target }}/release -Architecture ${{ matrix.architecture }} -TopLevelOnly
+
+  test-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test --workspace
