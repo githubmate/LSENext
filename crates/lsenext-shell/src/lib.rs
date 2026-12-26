@@ -380,10 +380,12 @@ impl IExplorerCommand_Impl for MenuCommand_Impl {
             }
         };
 
-        result.map_err(|err| {
+        // The user has been told, so this counts as handled. Some file managers
+        // show a second, meaningless error when a failure is returned.
+        if let Err(err) = result {
             show_error(&err);
-            E_FAIL.into()
-        })
+        }
+        Ok(())
     }
 
     fn GetFlags(&self) -> windows::core::Result<u32> {
