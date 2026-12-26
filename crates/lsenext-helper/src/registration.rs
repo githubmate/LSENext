@@ -2,7 +2,6 @@ use crate::powershell::{ps_quote, run_powershell_script};
 use anyhow::{bail, Context, Result};
 use std::env;
 use std::path::{Path, PathBuf};
-use windows_sys::Win32::UI::Shell::{SHChangeNotify, SHCNE_ASSOCCHANGED, SHCNF_FLUSH, SHCNF_IDLIST};
 
 pub fn current_install_root() -> Result<PathBuf> {
     let exe = env::current_exe().context("failed to locate LSENext helper")?;
@@ -75,13 +74,20 @@ pub fn cleanup_classic_context_menu() -> Result<()> {
 }
 
 pub fn notify_explorer_registration_changed() {
-    unsafe {
-        SHChangeNotify(
-            SHCNE_ASSOCCHANGED as i32,
-            SHCNF_IDLIST | SHCNF_FLUSH,
-            std::ptr::null(),
-            std::ptr::null(),
-        );
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::Shell::{
+            SHChangeNotify, SHCNE_ASSOCCHANGED, SHCNF_FLUSH, SHCNF_IDLIST,
+        };
+        // SAFETY: this event takes no item pointers, so both are null.
+        unsafe {
+            SHChangeNotify(
+                SHCNE_ASSOCCHANGED as i32,
+                SHCNF_IDLIST | SHCNF_FLUSH,
+                std::ptr::null(),
+                std::ptr::null(),
+            );
+        }
     }
 }
 

@@ -1,11 +1,13 @@
+#![cfg(windows)]
 #![allow(non_snake_case)]
 
 use lsenext_core::{
-    clear_state, elevate_create, execute_batch, load_state, save_sources, show_error,
-    BatchLinkError, LinkKind, PickedSource, SelectionState,
+    clear_state, create_links_from_paths, drop_picked_links, load_state, save_sources, show_error,
+    LinkKind, SelectionState,
 };
 use std::ffi::c_void;
-use std::path::{Path, PathBuf};
+use std::os::windows::ffi::OsStringExt;
+use std::path::PathBuf;
 #[cfg(feature = "diagnostics")]
 use std::process::Command;
 use std::sync::OnceLock;
@@ -21,7 +23,7 @@ use windows::Win32::System::Com::{
 use windows::Win32::System::LibraryLoader::{DisableThreadLibraryCalls, GetModuleFileNameW};
 use windows::Win32::UI::Shell::{
     FOS_PICKFOLDERS, IEnumExplorerCommand, IEnumExplorerCommand_Impl, IExplorerCommand,
-    IExplorerCommand_Impl, IFileOpenDialog, IShellItemArray, ECF_DEFAULT, ECF_HASSUBCOMMANDS,
+    IExplorerCommand_Impl, IFileOpenDialog, IShellItem, IShellItemArray, ECF_DEFAULT, ECF_HASSUBCOMMANDS,
     ECS_DISABLED, ECS_ENABLED, ECS_HIDDEN, SIGDN_FILESYSPATH,
 };
 
@@ -54,7 +56,7 @@ pub const CLSID_LSENEXT_CREATE_HARDLINK: GUID =
 static MODULE_PATH: OnceLock<PathBuf> = OnceLock::new();
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum RootKind {
+pub enum RootKind {
     File,
     Directory,
     Background,
@@ -129,6 +131,16 @@ impl CommandKind {
             CLSID_LSENEXT_DIAGNOSTICS => Some(Self::Diagnostics),
             _ => None,
         }
+    }
+
+    const fn is_drop(&self) -> bool {
+        matches!(
+            self,
+            Self::DropSymbolic
+                | Self::DropRelativeSymbolic
+                | Self::DropJunction
+                | Self::DropHardLink
+        )
     }
 
     pub const fn title(&self) -> &'static str {
@@ -237,7 +249,10 @@ impl IExplorerCommand_Impl for MenuCommand_Impl {
             CommandKind::PickSource => ECS_ENABLED,
             #[cfg(feature = "diagnostics")]
             CommandKind::Diagnostics => ECS_ENABLED,
-            CommandKind::DropSymbolic | CommandKind::DropRelativeSymbolic | CommandKind::ClearSource => {
+            kind if kind.is_drop() && !has_single_target(items) => ECS_DISABLED,
+            CommandKind::DropSymbolic
+            | CommandKind::DropRelativeSymbolic
+            | CommandKind::ClearSource => {
                 if load_state().ok().flatten().is_some() {
                     ECS_ENABLED
                 } else {
@@ -580,32 +595,24 @@ fn pick_sources(items: Option<&IShellItemArray>) -> Result<(), String> {
 }
 
 fn drop_links(items: Option<&IShellItemArray>, kind: LinkKind) -> Result<(), String> {
-    let target = shell_item_paths(items)
-        .map_err(|err| err.message().to_string())?
-        .into_iter()
-        .next()
-        .ok_or_else(|| "target directory is required".to_string())?;
-    let state = load_state()
-        .map_err(|err| err.to_string())?
-        .ok_or_else(|| "Pick a link source before creating a link.".to_string())?;
+    let targets = shell_item_paths(items).map_err(|err| err.message().to_string())?;
+    let [target] = targets.as_slice() else {
+        return Err("Select exactly one destination folder.".to_string());
+    };
+    drop_picked_links(kind, target, &require_helper()?).map_err(|err| err.to_string())
+}
 
-    if let Err(batch_err) = execute_batch(kind, &target, &state.sources) {
-        if batch_err.is_elevation_required() {
-            let helper = helper_path().ok_or_else(|| {
-                "cannot locate LSENext helper next to the shell extension".to_string()
-            })?;
-            if let BatchLinkError::Failed {
-                remaining_sources, ..
-            } = &batch_err
-            {
-                return elevate_create(&helper, kind, &target, remaining_sources).map_err(|e| {
-                    format!("{}\n\nElevated retry failed: {}", batch_err, e)
-                });
-            }
-        }
-        return Err(batch_err.to_string());
-    }
-    Ok(())
+fn require_helper() -> Result<PathBuf, String> {
+    helper_path()
+        .ok_or_else(|| "cannot locate LSENext helper next to the shell extension".to_string())
+}
+
+/// Whether a drop has one unambiguous destination. An unknown selection counts
+/// as single, because `Invoke` checks again.
+fn has_single_target(items: Option<&IShellItemArray>) -> bool {
+    items
+        .and_then(|items| unsafe { items.GetCount() }.ok())
+        .is_none_or(|count| count <= 1)
 }
 
 fn shell_item_paths(items: Option<&IShellItemArray>) -> windows::core::Result<Vec<PathBuf>> {
@@ -616,14 +623,20 @@ fn shell_item_paths(items: Option<&IShellItemArray>) -> windows::core::Result<Ve
     let mut paths = Vec::with_capacity(count as usize);
     for index in 0..count {
         let item = unsafe { items.GetItemAt(index) }?;
-        let raw = unsafe { item.GetDisplayName(SIGDN_FILESYSPATH) }?;
-        let path = unsafe { raw.to_string() }?;
-        unsafe {
-            CoTaskMemFree(Some(raw.as_ptr() as _));
-        }
-        paths.push(PathBuf::from(path));
+        paths.push(shell_item_path(&item)?);
     }
     Ok(paths)
+}
+
+fn shell_item_path(item: &IShellItem) -> windows::core::Result<PathBuf> {
+    // SAFETY: on success the shell returns a NUL-terminated string allocated
+    // with CoTaskMemAlloc. It is copied before being freed exactly once.
+    unsafe {
+        let raw = item.GetDisplayName(SIGDN_FILESYSPATH)?;
+        let path = std::ffi::OsString::from_wide(raw.as_wide());
+        CoTaskMemFree(Some(raw.as_ptr() as _));
+        Ok(PathBuf::from(path))
+    }
 }
 
 fn alloc_pwstr(text: &str) -> windows::core::Result<PWSTR> {
@@ -685,16 +698,9 @@ fn pick_folder() -> Result<Option<PathBuf>, String> {
             .GetResult()
             .map_err(|e| format!("failed to get selected folder: {}", e))?;
 
-        let name = item
-            .GetDisplayName(SIGDN_FILESYSPATH)
-            .map_err(|e| format!("failed to get folder path: {}", e))?;
-
-        let path = name
-            .to_string()
-            .map_err(|e| format!("failed to convert folder path: {}", e))?;
-        CoTaskMemFree(Some(name.as_ptr() as _));
-
-        Ok(Some(PathBuf::from(path)))
+        shell_item_path(&item)
+            .map(Some)
+            .map_err(|e| format!("failed to get folder path: {}", e))
     }
 }
 
@@ -710,36 +716,14 @@ fn create_links_from_selection(
         Some(target) => target,
         None => return Ok(()),
     };
-    let sources: Vec<PickedSource> = source_paths
-        .iter()
-        .map(|path| PickedSource {
-            path: path.clone(),
-            is_dir: path.is_dir(),
-        })
-        .collect();
-
-    if let Err(batch_err) = execute_batch(kind, &target, &sources) {
-        if batch_err.is_elevation_required() {
-            let helper = helper_path().ok_or_else(|| {
-                "cannot locate LSENext helper next to the shell extension".to_string()
-            })?;
-            if let BatchLinkError::Failed {
-                remaining_sources, ..
-            } = &batch_err
-            {
-                return elevate_create(&helper, kind, &target, remaining_sources).map_err(|e| {
-                    format!("{}\n\nElevated retry failed: {}", batch_err, e)
-                });
-            }
-        }
-        return Err(batch_err.to_string());
-    }
-    Ok(())
+    create_links_from_paths(kind, &target, &source_paths, &require_helper()?)
+        .map_err(|err| err.to_string())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use lsenext_core::PickedSource;
 
     #[allow(unused_mut)]
     fn with_diagnostics(mut commands: Vec<CommandKind>) -> Vec<CommandKind> {

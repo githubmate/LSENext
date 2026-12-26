@@ -17,6 +17,10 @@ pub enum StateError {
         #[source]
         source: std::io::Error,
     },
+    #[error("select at least one file or folder to pick")]
+    EmptySelection,
+    #[error("the stored link source is damaged; pick the source again ({0})")]
+    Corrupt(PathBuf),
     #[error("failed to serialize state: {0}")]
     Json(#[from] serde_json::Error),
     #[error("failed to update Explorer menu registration while {operation}, Win32 error {code}")]
@@ -40,19 +44,45 @@ pub fn state_file() -> Result<PathBuf, StateError> {
     Ok(PathBuf::from(base).join("LSENext").join("state.json"))
 }
 
+/// Whether a source is a folder. Follows links, and falls back to the link
+/// itself when its target is missing, so a dangling link can still be picked.
+pub fn source_is_dir(path: &Path) -> std::io::Result<bool> {
+    match fs::metadata(path) {
+        Ok(metadata) => Ok(metadata.is_dir()),
+        Err(error) => match fs::symlink_metadata(path) {
+            Ok(link) if link.file_type().is_symlink() => Ok(link_is_dir(&link)),
+            _ => Err(error),
+        },
+    }
+}
+
+#[cfg(windows)]
+fn link_is_dir(link: &fs::Metadata) -> bool {
+    use std::os::windows::fs::FileTypeExt;
+    link.file_type().is_symlink_dir()
+}
+
+#[cfg(not(windows))]
+fn link_is_dir(_link: &fs::Metadata) -> bool {
+    false
+}
+
 pub fn save_sources(paths: &[PathBuf]) -> Result<SelectionState, StateError> {
+    if paths.is_empty() {
+        return Err(StateError::EmptySelection);
+    }
     let mut sources = Vec::with_capacity(paths.len());
     for path in paths {
-        let metadata = fs::metadata(path).map_err(|source| StateError::Io {
-            path: path.clone(),
-            source,
+        let is_dir = source_is_dir(path).map_err(|source| match source.kind() {
+            std::io::ErrorKind::NotFound => StateError::MissingSource(path.clone()),
+            _ => StateError::Io {
+                path: path.clone(),
+                source,
+            },
         })?;
-        if !metadata.is_file() && !metadata.is_dir() {
-            return Err(StateError::MissingSource(path.clone()));
-        }
         sources.push(PickedSource {
             path: path.clone(),
-            is_dir: metadata.is_dir(),
+            is_dir,
         });
     }
 
@@ -64,37 +94,60 @@ pub fn save_sources(paths: &[PathBuf]) -> Result<SelectionState, StateError> {
         sources,
     };
 
-    let path = state_file()?;
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|source| StateError::Io {
-            path: parent.to_path_buf(),
-            source,
-        })?;
-    }
-    let json = serde_json::to_vec_pretty(&state)?;
-    fs::write(&path, json).map_err(|source| StateError::Io { path, source })?;
-    sync_explorer_menu(Some(&state))?;
+    write_state(&state_file()?, &state)?;
+    sync_explorer_menu(Some(&state));
     Ok(state)
 }
 
-pub fn load_state() -> Result<Option<SelectionState>, StateError> {
-    let path = state_file()?;
-    if !path.exists() {
-        return Ok(None);
+/// Writes to a temporary file and renames it, so that a reader sees either the
+/// previous state or the new one and never a partial file.
+fn write_state(path: &Path, state: &SelectionState) -> Result<(), StateError> {
+    let io_error = |path: &Path| {
+        let path = path.to_path_buf();
+        move |source| StateError::Io { path, source }
+    };
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(io_error(parent))?;
     }
-    let data = fs::read(&path).map_err(|source| StateError::Io {
-        path: path.clone(),
-        source,
-    })?;
-    Ok(Some(serde_json::from_slice(&data)?))
+    let json = serde_json::to_vec_pretty(state)?;
+    let temporary = path.with_extension(format!("{}.tmp", std::process::id()));
+    let result = fs::write(&temporary, json).and_then(|()| fs::rename(&temporary, path));
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    result.map_err(io_error(path))
+}
+
+pub fn load_state() -> Result<Option<SelectionState>, StateError> {
+    read_state(&state_file()?)
+}
+
+fn read_state(path: &Path) -> Result<Option<SelectionState>, StateError> {
+    let data = match fs::read(path) {
+        Ok(data) => data,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(source) => {
+            return Err(StateError::Io {
+                path: path.to_path_buf(),
+                source,
+            })
+        }
+    };
+    serde_json::from_slice(&data)
+        .map(Some)
+        .map_err(|_| StateError::Corrupt(path.to_path_buf()))
 }
 
 pub fn clear_state() -> Result<(), StateError> {
     let path = state_file()?;
     match fs::remove_file(&path) {
-        Ok(()) => sync_explorer_menu(None),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => sync_explorer_menu(None),
-        Err(source) => Err(StateError::Io { path, source }),
+        Err(source) if source.kind() != std::io::ErrorKind::NotFound => {
+            Err(StateError::Io { path, source })
+        }
+        _ => {
+            sync_explorer_menu(None);
+            Ok(())
+        }
     }
 }
 
@@ -110,60 +163,10 @@ pub fn validate_target_dir(path: &Path) -> Result<(), StateError> {
     }
 }
 
-fn sync_explorer_menu(state: Option<&SelectionState>) -> Result<(), StateError> {
-    platform::sync_explorer_menu(state)
-}
-
-#[cfg(test)]
-fn menu_subcommands(state: Option<&SelectionState>) -> (String, String) {
-    const PICK_SOURCE: &str = "LSENext.PickSource";
-    const DROP_SYMBOLIC: &str = "LSENext.DropSymbolic";
-    const DROP_JUNCTION: &str = "LSENext.DropJunction";
-    const DROP_HARDLINK: &str = "LSENext.DropHardLink";
-    const BACKGROUND_DROP_SYMBOLIC: &str = "LSENext.BackgroundDropSymbolic";
-    const BACKGROUND_DROP_JUNCTION: &str = "LSENext.BackgroundDropJunction";
-    const BACKGROUND_DROP_HARDLINK: &str = "LSENext.BackgroundDropHardLink";
-    const CLEAR_SOURCE: &str = "LSENext.ClearSource";
-
-    let can_junction = state
-        .map(|state| state.sources.iter().all(|source| source.is_dir))
-        .unwrap_or(false);
-    let can_hardlink = state
-        .map(|state| state.sources.iter().all(|source| !source.is_dir))
-        .unwrap_or(false);
-    let has_state = state.is_some();
-
-    let directory_commands = if has_state && can_junction {
-        [PICK_SOURCE, DROP_SYMBOLIC, DROP_JUNCTION, CLEAR_SOURCE].join(";")
-    } else if has_state && can_hardlink {
-        [PICK_SOURCE, DROP_SYMBOLIC, DROP_HARDLINK, CLEAR_SOURCE].join(";")
-    } else if has_state {
-        [PICK_SOURCE, DROP_SYMBOLIC, CLEAR_SOURCE].join(";")
-    } else {
-        PICK_SOURCE.to_string()
-    };
-
-    let background_commands = if has_state && can_junction {
-        [
-            BACKGROUND_DROP_SYMBOLIC,
-            BACKGROUND_DROP_JUNCTION,
-            CLEAR_SOURCE,
-        ]
-        .join(";")
-    } else if has_state && can_hardlink {
-        [
-            BACKGROUND_DROP_SYMBOLIC,
-            BACKGROUND_DROP_HARDLINK,
-            CLEAR_SOURCE,
-        ]
-        .join(";")
-    } else if has_state {
-        [BACKGROUND_DROP_SYMBOLIC, CLEAR_SOURCE].join(";")
-    } else {
-        CLEAR_SOURCE.to_string()
-    };
-
-    (directory_commands, background_commands)
+/// Removes menu keys left by early versions. This is housekeeping, so a failure
+/// must not make a successful pick or clear look failed.
+fn sync_explorer_menu(state: Option<&SelectionState>) {
+    let _ = platform::sync_explorer_menu(state);
 }
 
 #[cfg(windows)]
@@ -226,42 +229,26 @@ mod tests {
     }
 
     #[test]
-    fn file_source_menu_subcommands_do_not_include_junction() {
-        let state = SelectionState {
-            picked_at_unix: 42,
-            sources: vec![PickedSource {
-                path: PathBuf::from(r"C:\src\file.txt"),
-                is_dir: false,
-            }],
-        };
-        let (directory, background) = menu_subcommands(Some(&state));
-        assert_eq!(
-            directory,
-            "LSENext.PickSource;LSENext.DropSymbolic;LSENext.DropHardLink;LSENext.ClearSource"
-        );
-        assert_eq!(
-            background,
-            "LSENext.BackgroundDropSymbolic;LSENext.BackgroundDropHardLink;LSENext.ClearSource"
-        );
-    }
+    fn state_file_is_replaced_and_damage_is_reported() {
+        let dir = std::env::temp_dir().join(format!("lsenext-state-{}", std::process::id()));
+        let path = dir.join("state.json");
+        assert_eq!(read_state(&path).unwrap(), None);
 
-    #[test]
-    fn directory_source_menu_subcommands_include_junction() {
-        let state = SelectionState {
-            picked_at_unix: 42,
-            sources: vec![PickedSource {
-                path: PathBuf::from(r"C:\src\folder"),
-                is_dir: true,
-            }],
-        };
-        let (directory, background) = menu_subcommands(Some(&state));
-        assert_eq!(
-            directory,
-            "LSENext.PickSource;LSENext.DropSymbolic;LSENext.DropJunction;LSENext.ClearSource"
-        );
-        assert_eq!(
-            background,
-            "LSENext.BackgroundDropSymbolic;LSENext.BackgroundDropJunction;LSENext.ClearSource"
-        );
+        for name in ["one", "\u{8cc7}\u{6599} \u{1f517}"] {
+            let state = SelectionState {
+                picked_at_unix: 1,
+                sources: vec![PickedSource {
+                    path: PathBuf::from(name),
+                    is_dir: true,
+                }],
+            };
+            write_state(&path, &state).unwrap();
+            assert_eq!(read_state(&path).unwrap(), Some(state));
+        }
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1, "no temporary file left");
+
+        fs::write(&path, b"{\"picked_at").unwrap();
+        assert!(matches!(read_state(&path), Err(StateError::Corrupt(_))));
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -214,19 +214,16 @@ pub fn prompt_developer_mode_if_needed(force: bool) -> bool {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(windows)))]
 mod tests {
     use super::*;
 
     #[test]
     fn test_devmode_defaults_on_non_windows() {
-        #[cfg(not(windows))]
-        {
-            assert!(!is_developer_mode_enabled());
-            assert!(!has_prompted_developer_mode());
-            assert!(mark_prompted_developer_mode().is_ok());
-            assert!(!prompt_developer_mode_if_needed(false));
-            assert!(open_developer_settings().is_err());
-        }
+        assert!(!is_developer_mode_enabled());
+        assert!(!has_prompted_developer_mode());
+        assert!(mark_prompted_developer_mode().is_ok());
+        assert!(!prompt_developer_mode_if_needed(false));
+        assert!(open_developer_settings().is_err());
     }
 }

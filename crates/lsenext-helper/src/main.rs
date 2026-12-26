@@ -6,16 +6,17 @@ mod registration;
 
 use anyhow::{bail, Context, Result};
 use lsenext_core::{
-    ask_yes_no, clear_state, elevate_create, execute_batch, is_developer_mode_enabled, load_state,
+    ask_yes_no, clear_state, create_links_from_paths, drop_picked_links, is_developer_mode_enabled,
     open_developer_settings, prompt_developer_mode_if_needed, save_sources, show_error, show_info,
-    BatchLinkError, LinkKind, PickedSource,
+    LinkKind,
 };
 use registration::{
     prepare_machine_registration, register_package_identity,
     trust_package_certificate_machine, unregister_package_identity,
 };
 use std::env;
-use std::path::{Path, PathBuf};
+use std::ffi::OsString;
+use std::path::PathBuf;
 
 fn main() {
     if let Err(err) = run() {
@@ -25,8 +26,10 @@ fn main() {
 }
 
 fn run() -> Result<()> {
-    let mut args = env::args().skip(1);
+    // args_os, because file names may not be valid Unicode.
+    let mut args = env::args_os().skip(1);
     let command = args.next().unwrap_or_default();
+    let command = command.to_string_lossy();
     if command.is_empty() {
         match invoked_alias_action() {
             Some(AliasAction::Register) => {
@@ -40,7 +43,7 @@ fn run() -> Result<()> {
             None => {}
         }
     }
-    match command.as_str() {
+    match command.as_ref() {
         "pick-source" => {
             let paths = args.map(PathBuf::from).collect::<Vec<_>>();
             if paths.is_empty() {
@@ -54,6 +57,7 @@ fn run() -> Result<()> {
         "drop-hardlink" => drop_links(LinkKind::HardLink, args.next())?,
         "create-links" => {
             let kind_str = args.next().context("link kind argument is required")?;
+            let kind_str = kind_str.to_string_lossy();
             let target = args
                 .next()
                 .map(PathBuf::from)
@@ -64,7 +68,7 @@ fn run() -> Result<()> {
             }
             let kind = LinkKind::from_cli_name(&kind_str)
                 .ok_or_else(|| anyhow::anyhow!("unknown link kind: {}", kind_str))?;
-            create_links(kind, &target, &sources)?;
+            create_links_from_paths(kind, &target, &sources, &env::current_exe()?)?;
         }
         "clear" => {
             clear_state()?;
@@ -113,50 +117,12 @@ fn run() -> Result<()> {
     Ok(())
 }
 
-fn drop_links(kind: LinkKind, target: Option<String>) -> Result<()> {
+fn drop_links(kind: LinkKind, target: Option<OsString>) -> Result<()> {
     let target = target
         .map(PathBuf::from)
         .context("target directory argument is required")?;
-    let state = load_state()?.context("no picked LSENext source is stored")?;
-
-    if let Err(batch_err) = execute_batch(kind, &target, &state.sources) {
-        if batch_err.is_elevation_required() {
-            let exe = env::current_exe().context("failed to locate LSENext helper")?;
-            if let BatchLinkError::Failed {
-                remaining_sources, ..
-            } = &batch_err
-            {
-                elevate_create(&exe, kind, &target, remaining_sources)?;
-                return Ok(());
-            }
-        }
-        return Err(batch_err.into());
-    }
-    Ok(())
-}
-
-fn create_links(kind: LinkKind, target: &Path, sources: &[PathBuf]) -> Result<()> {
-    let picked: Vec<PickedSource> = sources
-        .iter()
-        .map(|p| PickedSource {
-            path: p.clone(),
-            is_dir: p.is_dir(),
-        })
-        .collect();
-
-    if let Err(batch_err) = execute_batch(kind, target, &picked) {
-        if batch_err.is_elevation_required() {
-            let exe = env::current_exe().context("failed to locate LSENext helper")?;
-            if let BatchLinkError::Failed {
-                remaining_sources, ..
-            } = &batch_err
-            {
-                elevate_create(&exe, kind, target, remaining_sources)?;
-                return Ok(());
-            }
-        }
-        return Err(batch_err.into());
-    }
+    let exe = env::current_exe().context("failed to locate LSENext helper")?;
+    drop_picked_links(kind, &target, &exe)?;
     Ok(())
 }
 
