@@ -74,6 +74,18 @@ never replaced, because that would lose its content.
 - Replacing needs 128-bit file IDs, which NTFS and ReFS provide. Elsewhere it
   fails before changing anything.
 
+**Tried by hand** in Arke 0.15.1 on the ARM64 PC (2026-12-26, code `a67e4a8`,
+registered unpacked with Developer Mode on): Pick, the four Drop commands, Drop
+Copy, Replace and Inspect on a symbolic link, and Clear. All seven links made
+were correct on disk, the originals were unchanged and no temporary file was
+left. Two things to improve were seen:
+
+- With nothing picked, LSENext on a folder's background is an empty submenu in
+  Arke. The root command always reports itself enabled and all its children are
+  disabled or hidden.
+- The folder picker of the *Create ... Links...* commands opened in Documents, not
+  beside the selected item.
+
 ## Next
 
 The owner chose small link features first and has **not** approved long folder

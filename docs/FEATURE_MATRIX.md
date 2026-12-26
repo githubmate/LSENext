@@ -14,31 +14,35 @@ platform does not count, and neither does a skipped test.
 - **Operation**: automated test on real NTFS files. `pass` names where it ran:
   `PC` is the Snapdragon PC, `CI` is GitHub's `windows-11-arm`.
 - **Explorer**: used by hand from the Windows 11 menu on ARM64.
+- **Arke**: used by hand from the menu of Arke 0.15.1, a third-party file
+  manager, on the PC, with the result then checked on disk. It does not tick a
+  box, because Explorer builds its menu differently.
 - `-` means it does not apply; `none` means not implemented.
 
 Runs are recorded in [ARM64_COMPATIBILITY.md](ARM64_COMPATIBILITY.md).
 
 ## Links
 
-| Done | LSE feature | LSENext | Operation | Explorer |
-| --- | --- | --- | --- | --- |
-| [ ] | Pick Link Source | implemented | partial: only the state file is tested | not tested |
-| [ ] | Cancel Link Creation | implemented as Clear Link Source | not tested | not tested |
-| [ ] | Drop hard link | implemented | pass, PC and CI | not tested |
-| [ ] | Drop several hard links | implemented | pass, PC and CI | not tested |
-| [ ] | Drop junction | implemented | pass, PC and CI | not tested |
-| [ ] | Drop symbolic link, absolute | implemented | pass for files, CI only | not tested |
-| [ ] | Drop symbolic link, relative | implemented | pass, CI only | not tested |
-| [ ] | Administrator prompt for symbolic links | implemented | not tested; only argument quoting is | not tested |
-| [ ] | Drag-and-drop menu | none | | |
-| [ ] | Create, copy or replace volume mountpoints | none | | |
-| [ ] | Copy a hard link or junction as a link | implemented | pass, PC and CI | not tested |
-| [ ] | Copy a symbolic link as a link | implemented | pass, CI only | not tested |
-| [ ] | Replace the target of a hard link or junction | implemented | pass, PC and CI | not tested |
-| [ ] | Replace the target of a symbolic link | implemented | pass, CI only | not tested |
-| [ ] | Show hard link names or a junction's target | implemented | pass, PC and CI | not tested |
-| [ ] | Show a symbolic link's target | implemented | pass, CI only | not tested |
-| [ ] | Show a mountpoint's volume | implemented | not tested on a real mountpoint | not tested |
+| Done | LSE feature | LSENext | Operation | Explorer | Arke |
+| --- | --- | --- | --- | --- | --- |
+| [ ] | Pick Link Source | implemented | partial: only the state file is tested | not tested | pass: file, folder, link, two files |
+| [ ] | Cancel Link Creation | implemented as Clear Link Source | not tested | not tested | pass |
+| [ ] | Drop hard link | implemented | pass, PC and CI | not tested | pass |
+| [ ] | Drop several hard links | implemented | pass, PC and CI | not tested | pass: two files, one with a Unicode name |
+| [ ] | Drop junction | implemented | pass, PC and CI | not tested | pass |
+| [ ] | Drop symbolic link, absolute | implemented | pass for files, PC and CI | not tested | pass |
+| [ ] | Drop symbolic link, relative | implemented | pass, PC and CI | not tested | pass |
+| [ ] | Create links from the selection, choosing the folder | implemented | pass, PC and CI (same code as Drop) | not tested | partial: the folder picker opens and cancels cleanly |
+| [ ] | Administrator prompt for symbolic links | implemented | not tested; only argument quoting is | not tested | not tested |
+| [ ] | Drag-and-drop menu | none | | | |
+| [ ] | Create, copy or replace volume mountpoints | none | | | |
+| [ ] | Copy a hard link or junction as a link | implemented | pass, PC and CI | not tested | not tested |
+| [ ] | Copy a symbolic link as a link | implemented | pass, PC and CI | not tested | pass |
+| [ ] | Replace the target of a hard link or junction | implemented | pass, PC and CI | not tested | not tested |
+| [ ] | Replace the target of a symbolic link | implemented | pass, PC and CI | not tested | pass, including the question first |
+| [ ] | Show hard link names or a junction's target | implemented | pass, PC and CI | not tested | not tested |
+| [ ] | Show a symbolic link's target | implemented | pass, PC and CI | not tested | pass |
+| [ ] | Show a mountpoint's volume | implemented | not tested on a real mountpoint | not tested | not tested |
 
 ## Behaviour of link creation
 
@@ -71,7 +75,7 @@ Runs are recorded in [ARM64_COMPATIBILITY.md](ARM64_COMPATIBILITY.md).
 
 | Done | Feature | LSENext | Tested |
 | --- | --- | --- | --- |
-| [ ] | Context menu | Windows 11 first-level menu; LSE uses the classic menu | not tested |
+| [ ] | Context menu | Windows 11 first-level menu; LSE uses the classic menu | Explorer not tested; works in Arke |
 | [ ] | Overlay icons | none | |
 | [ ] | Property sheet tab | none; not in the requested scope | |
 | [ ] | Settings application | none | |

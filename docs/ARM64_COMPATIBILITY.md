@@ -16,7 +16,8 @@ loads it, and on ARM64 Windows that process is native ARM64.
 
 Machine: Snapdragon X Plus X1P42100, Windows 11 Home 26H2 build 26300.10253,
 rustc 1.100.1 with host `aarch64-pc-windows-msvc`, MSVC 14.52.37025 with native
-ARM64 `link.exe`. Standard user, Developer Mode off, one NTFS volume.
+ARM64 `link.exe`. Standard user, one NTFS volume. Developer
+Mode was off until the last three rows.
 
 | Date | Revision | Check | Result |
 | --- | --- | --- | --- |
@@ -27,15 +28,16 @@ ARM64 `link.exe`. Standard user, Developer Mode off, one NTFS volume.
 | 2026-12-26 | fork `7c9a4b2` | release build and `verify-arm64.ps1` | 4 files, all `0xAA64`; the same files are rejected as x64 |
 | 2026-12-26 | fork `a67e4a8` | `cargo test --workspace` | 40 passed, 0 failed, 2 skipped (symbolic links) |
 | 2026-12-26 | fork `a67e4a8` | release build and `verify-arm64.ps1` | 4 files, all `0xAA64` |
+| 2026-12-26 | fork `a67e4a8` | the 2 symbolic link tests, `LSENEXT_REQUIRE_SYMLINKS=1` | 2 passed, 0 failed |
+| 2026-12-26 | fork `a67e4a8` | register the package unpacked; load the DLL in `dllhost.exe` | succeeded, in a native ARM64 process |
+| 2026-12-26 | fork `a67e4a8` | menu used by hand in Arke 0.15.1, links checked on disk | 7 of 7 links correct; details in [FEATURE_MATRIX.md](FEATURE_MATRIX.md) |
 
 GitHub's `windows-11-arm` machine, same day, nothing skipped, so symbolic links
 are included: 31 passed at `7c9a4b2` and 42 passed at `a67e4a8`. That is a
 virtual machine, not this PC.
 
-**Not yet tested on ARM64 hardware:** COM registration, loading the DLL in
-Explorer's surrogate, the context menu itself, the installer, elevated retry,
-symbolic link creation (Developer Mode is off), and anything needing a second
-NTFS volume.
+**Not yet tested on ARM64 hardware:** the menu in Windows Explorer, the
+installer, elevated retry, and anything needing a second NTFS volume.
 
 ## How the architecture is checked
 
